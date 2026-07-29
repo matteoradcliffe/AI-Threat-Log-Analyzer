@@ -123,6 +123,37 @@ class AlertEnrichment(TypedDict):
     citations: list[EnrichmentCitation]
 
 
+class LogImportErrorRecord(TypedDict):
+    """One rejected uploaded-log line."""
+
+    id: int
+    import_id: int
+    line_number: int
+    raw_line: str
+    reason: str
+
+
+class LogImport(TypedDict):
+    """A complete tracked import attempt."""
+
+    id: int
+    original_filename: str
+    file_hash: str
+    file_size: int
+    total_lines: int
+    parsed_lines: int
+    rejected_lines: int
+    inserted_events: int
+    duplicate_events: int
+    detections_run: bool
+    alerts_detected: int
+    alerts_inserted: int
+    status: str
+    error_message: str | None
+    imported_at: str
+    errors: NotRequired[list[LogImportErrorRecord]]
+
+
 _EVENT_SELECT = """
     SELECT id, timestamp, event_timestamp, username, ip_address, event_type,
            is_invalid_user, raw_message
@@ -391,6 +422,49 @@ def create_alert_enrichments_table(connection: sqlite3.Connection) -> None:
             excerpt TEXT NOT NULL,
             UNIQUE (enrichment_id, chunk_id)
         );
+        """
+    )
+    connection.commit()
+
+
+def create_log_import_tables(connection: sqlite3.Connection) -> None:
+    """Create import history and rejected-line storage without touching evidence."""
+    connection.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS log_imports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            original_filename TEXT NOT NULL,
+            file_hash TEXT NOT NULL,
+            file_size INTEGER NOT NULL CHECK (file_size >= 0),
+            total_lines INTEGER NOT NULL DEFAULT 0 CHECK (total_lines >= 0),
+            parsed_lines INTEGER NOT NULL DEFAULT 0 CHECK (parsed_lines >= 0),
+            rejected_lines INTEGER NOT NULL DEFAULT 0 CHECK (rejected_lines >= 0),
+            inserted_events INTEGER NOT NULL DEFAULT 0
+                CHECK (inserted_events >= 0),
+            duplicate_events INTEGER NOT NULL DEFAULT 0
+                CHECK (duplicate_events >= 0),
+            detections_run INTEGER NOT NULL DEFAULT 0
+                CHECK (detections_run IN (0, 1)),
+            alerts_detected INTEGER NOT NULL DEFAULT 0
+                CHECK (alerts_detected >= 0),
+            alerts_inserted INTEGER NOT NULL DEFAULT 0
+                CHECK (alerts_inserted >= 0),
+            status TEXT NOT NULL CHECK (status IN ('processing', 'completed', 'failed')),
+            error_message TEXT,
+            imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS log_import_errors (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            import_id INTEGER NOT NULL REFERENCES log_imports(id) ON DELETE CASCADE,
+            line_number INTEGER NOT NULL CHECK (line_number > 0),
+            raw_line TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            UNIQUE (import_id, line_number)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_log_imports_status
+        ON log_imports(status, id DESC);
         """
     )
     connection.commit()
@@ -1192,3 +1266,192 @@ def get_alert_enrichment(
         "created_at": str(row[10]),
         "citations": citations,
     }
+
+
+def create_log_import(
+    connection: sqlite3.Connection,
+    original_filename: str,
+    file_hash: str,
+    file_size: int,
+) -> int:
+    """Start one import-attempt record and return its ID."""
+    cursor = connection.execute(
+        """
+        INSERT INTO log_imports (
+            original_filename, file_hash, file_size, status
+        ) VALUES (?, ?, ?, ?)
+        """,
+        (original_filename, file_hash, file_size, "processing"),
+    )
+    connection.commit()
+    return int(cursor.lastrowid)
+
+
+def complete_log_import(
+    connection: sqlite3.Connection,
+    import_id: int,
+    *,
+    total_lines: int,
+    parsed_lines: int,
+    rejected_lines: int,
+    inserted_events: int,
+    duplicate_events: int,
+    detections_run: bool,
+    alerts_detected: int,
+    alerts_inserted: int,
+) -> None:
+    """Finalize a successful import with its exact processing totals."""
+    connection.execute(
+        """
+        UPDATE log_imports
+        SET total_lines = ?, parsed_lines = ?, rejected_lines = ?,
+            inserted_events = ?, duplicate_events = ?, detections_run = ?,
+            alerts_detected = ?, alerts_inserted = ?, status = ?,
+            error_message = NULL
+        WHERE id = ?
+        """,
+        (
+            total_lines,
+            parsed_lines,
+            rejected_lines,
+            inserted_events,
+            duplicate_events,
+            int(detections_run),
+            alerts_detected,
+            alerts_inserted,
+            "completed",
+            import_id,
+        ),
+    )
+    connection.commit()
+
+
+def fail_log_import(
+    connection: sqlite3.Connection,
+    import_id: int,
+    error_message: str,
+) -> None:
+    """Mark an import failed with a safe user-facing message."""
+    connection.execute(
+        """
+        UPDATE log_imports
+        SET status = ?, error_message = ?
+        WHERE id = ?
+        """,
+        ("failed", error_message.strip(), import_id),
+    )
+    connection.commit()
+
+
+def insert_log_import_errors(
+    connection: sqlite3.Connection,
+    import_id: int,
+    errors: Sequence[tuple[int, str, str]],
+) -> None:
+    """Store rejected lines as inert text with parameterized SQL."""
+    connection.executemany(
+        """
+        INSERT INTO log_import_errors (
+            import_id, line_number, raw_line, reason
+        ) VALUES (?, ?, ?, ?)
+        """,
+        [
+            (import_id, line_number, raw_line, reason)
+            for line_number, raw_line, reason in errors
+        ],
+    )
+    connection.commit()
+
+
+def _log_import_row_to_dict(row: tuple[object, ...]) -> LogImport:
+    return {
+        "id": int(row[0]),
+        "original_filename": str(row[1]),
+        "file_hash": str(row[2]),
+        "file_size": int(row[3]),
+        "total_lines": int(row[4]),
+        "parsed_lines": int(row[5]),
+        "rejected_lines": int(row[6]),
+        "inserted_events": int(row[7]),
+        "duplicate_events": int(row[8]),
+        "detections_run": bool(row[9]),
+        "alerts_detected": int(row[10]),
+        "alerts_inserted": int(row[11]),
+        "status": str(row[12]),
+        "error_message": str(row[13]) if row[13] is not None else None,
+        "imported_at": str(row[14]),
+    }
+
+
+_LOG_IMPORT_SELECT = """
+    SELECT id, original_filename, file_hash, file_size, total_lines,
+           parsed_lines, rejected_lines, inserted_events, duplicate_events,
+           detections_run, alerts_detected, alerts_inserted, status,
+           error_message, imported_at
+    FROM log_imports
+"""
+
+
+def get_log_imports(
+    connection: sqlite3.Connection,
+    *,
+    limit: int = 50,
+    status: str | None = None,
+) -> list[LogImport]:
+    """Return recent import history with an optional exact status filter."""
+    if status is None:
+        rows = connection.execute(
+            f"{_LOG_IMPORT_SELECT} ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    else:
+        rows = connection.execute(
+            f"{_LOG_IMPORT_SELECT} WHERE status = ? ORDER BY id DESC LIMIT ?",
+            (status, limit),
+        ).fetchall()
+    return [_log_import_row_to_dict(row) for row in rows]
+
+
+def get_log_import(
+    connection: sqlite3.Connection,
+    import_id: int,
+    *,
+    include_errors: bool = True,
+) -> LogImport | None:
+    """Return one import and optionally include all rejected-line details."""
+    row = connection.execute(
+        f"{_LOG_IMPORT_SELECT} WHERE id = ?",
+        (import_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    result = _log_import_row_to_dict(row)
+    if include_errors:
+        result["errors"] = get_log_import_errors(connection, import_id)
+    return result
+
+
+def get_log_import_errors(
+    connection: sqlite3.Connection,
+    import_id: int,
+) -> list[LogImportErrorRecord]:
+    """Return rejected lines in original line order."""
+    rows = connection.execute(
+        """
+        SELECT id, import_id, line_number, raw_line, reason
+        FROM log_import_errors
+        WHERE import_id = ?
+        ORDER BY line_number
+        """,
+        (import_id,),
+    ).fetchall()
+    return [
+        {
+            "id": int(row[0]),
+            "import_id": int(row[1]),
+            "line_number": int(row[2]),
+            "raw_line": str(row[3]),
+            "reason": str(row[4]),
+        }
+        for row in rows
+    ]

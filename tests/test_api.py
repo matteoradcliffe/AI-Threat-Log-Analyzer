@@ -1,5 +1,6 @@
 """Integration tests for the Flask REST API."""
 
+import io
 import os
 import sys
 import tempfile
@@ -10,6 +11,7 @@ from unittest.mock import patch
 
 
 SRC_DIRECTORY = Path(__file__).resolve().parent.parent / "src"
+FIXTURE_DIRECTORY = Path(__file__).resolve().parent / "fixtures"
 sys.path.insert(0, str(SRC_DIRECTORY))
 
 from api import create_app  # noqa: E402
@@ -385,6 +387,86 @@ class ApiTests(unittest.TestCase):
             )
         self.assert_error(response, 400)
         self.assertIn("Missing AI configuration", response.get_json()["error"])
+
+    def test_multipart_log_upload_history_details_and_errors(self) -> None:
+        content = (FIXTURE_DIRECTORY / "mixed_auth.log").read_bytes()
+        response = self.client.post(
+            "/api/imports",
+            data={
+                "file": (io.BytesIO(content), "mixed_auth.log"),
+                "run_detections": "false",
+                "default_year": "2026",
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 201)
+        result = response.get_json()["data"]
+        self.assertEqual(result["parsed_lines"], 2)
+        self.assertEqual(result["rejected_lines"], 4)
+        self.assertFalse(result["detections_run"])
+
+        history = self.client.get("/api/imports?status=completed&limit=5")
+        self.assertEqual(history.status_code, 200)
+        self.assertEqual(history.get_json()["data"][0]["id"], result["id"])
+        detail = self.client.get(f"/api/imports/{result['id']}")
+        self.assertEqual(len(detail.get_json()["data"]["errors"]), 4)
+        errors = self.client.get(f"/api/imports/{result['id']}/errors")
+        self.assertEqual(len(errors.get_json()["data"]), 4)
+
+    def test_upload_validation_errors_are_consistent(self) -> None:
+        self.assert_error(self.client.post("/api/imports"), 400)
+        valid = (FIXTURE_DIRECTORY / "valid_auth.log").read_bytes()
+        self.assert_error(
+            self.client.post(
+                "/api/imports",
+                data={
+                    "file": (io.BytesIO(valid), "valid_auth.log"),
+                    "run_detections": "maybe",
+                },
+                content_type="multipart/form-data",
+            ),
+            400,
+        )
+        self.assert_error(
+            self.client.post(
+                "/api/imports",
+                data={
+                    "file": (io.BytesIO(valid), "valid_auth.log"),
+                    "default_year": "year",
+                },
+                content_type="multipart/form-data",
+            ),
+            400,
+        )
+        self.assert_error(
+            self.client.post(
+                "/api/imports",
+                data={"file": (io.BytesIO(b""), "empty.log")},
+                content_type="multipart/form-data",
+            ),
+            400,
+        )
+        self.assert_error(
+            self.client.post(
+                "/api/imports",
+                data={"file": (io.BytesIO(valid), "events.csv")},
+                content_type="multipart/form-data",
+            ),
+            400,
+        )
+
+    def test_oversized_upload_missing_import_and_invalid_filters(self) -> None:
+        self.app.config["MAX_UPLOAD_SIZE_BYTES"] = 10
+        oversized = self.client.post(
+            "/api/imports",
+            data={"file": (io.BytesIO(b"x" * 11), "large.log")},
+            content_type="multipart/form-data",
+        )
+        self.assert_error(oversized, 413)
+        self.assert_error(self.client.get("/api/imports/999"), 404)
+        self.assert_error(self.client.get("/api/imports/999/errors"), 404)
+        self.assert_error(self.client.get("/api/imports?status=unknown"), 400)
+        self.assert_error(self.client.get("/api/imports?limit=0"), 400)
 
     def test_unknown_routes_use_consistent_json_errors(self) -> None:
         self.assert_error(self.client.get("/api/does-not-exist"), 404)

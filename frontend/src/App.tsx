@@ -6,6 +6,7 @@ import { TopHeader } from "./components/TopHeader";
 import { AlertsPage } from "./pages/AlertsPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { EventsPage } from "./pages/EventsPage";
+import { ImportLogsPage } from "./pages/ImportLogsPage";
 import { getErrorMessage, getHealth, runDetections } from "./services/api";
 import type { NotificationMessage, PageName } from "./types";
 import "./styles.css";
@@ -53,6 +54,11 @@ export default function App() {
     }
   }
 
+  function handleImportCompleted() {
+    setApiOnline(true);
+    setRefreshToken((current) => current + 1);
+  }
+
   return (
     <div className="app-shell">
       <Sidebar activePage={page} onNavigate={setPage} />
@@ -71,6 +77,14 @@ export default function App() {
             <AlertsPage refreshToken={refreshToken} onNotify={setNotification} />
           )}
           {page === "events" && <EventsPage refreshToken={refreshToken} />}
+          {page === "imports" && (
+            <ImportLogsPage
+              refreshToken={refreshToken}
+              onImported={handleImportCompleted}
+              onNavigate={setPage}
+              onNotify={setNotification}
+            />
+          )}
         </main>
       </div>
       <Notification notification={notification} onDismiss={() => setNotification(null)} />

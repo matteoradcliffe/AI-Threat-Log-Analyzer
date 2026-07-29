@@ -1,4 +1,4 @@
-export type PageName = "dashboard" | "alerts" | "events";
+export type PageName = "dashboard" | "alerts" | "events" | "imports";
 
 export interface ApiSuccess<T> {
   success: true;
@@ -113,6 +113,33 @@ export interface DetectionResult {
   detected_count: number;
   inserted_count: number;
   detected_by_type: Record<string, number>;
+}
+
+export interface LogImportErrorRecord {
+  id: number;
+  import_id: number;
+  line_number: number;
+  raw_line: string;
+  reason: string;
+}
+
+export interface LogImport {
+  id: number;
+  original_filename: string;
+  file_hash: string;
+  file_size: number;
+  total_lines: number;
+  parsed_lines: number;
+  rejected_lines: number;
+  inserted_events: number;
+  duplicate_events: number;
+  detections_run: boolean;
+  alerts_detected: number;
+  alerts_inserted: number;
+  status: "processing" | "completed" | "failed";
+  error_message: string | null;
+  imported_at: string;
+  errors?: LogImportErrorRecord[];
 }
 
 export interface EventFilters {

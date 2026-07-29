@@ -211,6 +211,13 @@ cython_debug/
 # Temporary file for partial code execution
 tempCodeRunnerFile.py
 
+# Safe synthetic authentication-log fixtures used by import tests.
+!tests/fixtures/*.log
+
+# Playwright output is local test evidence, not source.
+frontend/playwright-report/
+frontend/test-results/
+
 # Ruff stuff:
 .ruff_cache/
 

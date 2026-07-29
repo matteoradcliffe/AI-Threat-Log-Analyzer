@@ -18,6 +18,7 @@ This project is designed to strengthen skills in Linux, Python, SQL, backend dev
 * Build a command-line interface for security investigations
 * Investigate activity through a React web dashboard
 * Enrich alerts with cited local MITRE ATT&CK and incident-response guidance
+* Securely upload authentication logs and review durable import history
 
 ## Technologies
 
@@ -56,6 +57,7 @@ This project is designed to strengthen skills in Linux, Python, SQL, backend dev
 * GitHub
 * Vitest
 * React Testing Library
+* Playwright
 
 ## Project Structure
 
@@ -707,6 +709,150 @@ Knowledge documents, chunks, enrichments, and citations use the existing SQLite
 database in the `ai-threat-log-analyzer-data` volume. No vector database service
 or AI key is required for local enrichment.
 
+## Milestone 12: Secure log upload and end-to-end workflow
+
+Analysts can now import OpenSSH authentication logs without copying files into
+the repository or container. The dashboard's **Import Logs** page accepts a
+`.log` or `.txt` file, shows its name and size before processing, optionally
+runs the existing detection rules, reports accepted, duplicate, and rejected
+line counts, and keeps a durable import history.
+
+Uploaded content is processed in memory and is never saved as an upload on disk.
+The backend stores only structured events, import metadata, a SHA-256 file hash,
+and rejected line evidence. Original filenames are reduced to their basename
+and are never interpreted as server paths. The API rejects:
+
+* missing, empty, oversized, non-UTF-8, binary, or unsupported files;
+* unexpected multipart fields and arbitrary server paths;
+* invalid import identifiers, status filters, years, and limits.
+
+The default maximum is 10 MiB. Set `MAX_UPLOAD_SIZE_MB` to a whole number from 1
+through 63 before starting Flask or Compose to change the backend limit. Nginx
+allows the configured range, while Flask remains the authoritative validator.
+The UI provides an early 10 MiB check for the default configuration; the server
+always enforces the actual configured value.
+
+Rejected lines are displayed as inert text, never inserted as HTML. Re-uploading
+the same file creates a new audit record but does not duplicate events or alerts.
+Completely unrecognized text is recorded as a completed import with zero accepted
+events and line-level rejection reasons, rather than being mistaken for a server
+failure. Detection is skipped when an import contains no valid events, so an
+invalid upload cannot generate alerts from unrelated stored evidence.
+
+### Dashboard workflow
+
+With Docker running, open `http://localhost:8080` and select **Import Logs**:
+
+1. choose or drop a `.log` or `.txt` authentication log;
+2. leave **Run detections after import** selected unless only ingestion is wanted;
+3. optionally supply the year missing from traditional syslog timestamps;
+4. select **Upload and import**;
+5. use **View events** or **View alerts** to continue the investigation;
+6. open an import-history row to review its hash, counts, detection result, and
+   rejected-line evidence.
+
+No AI service is called during import or detection. The deterministic detector
+still decides whether an alert exists. Summary and RAG actions remain separate,
+analyst-initiated operations.
+
+### Import API
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `POST` | `/api/imports` | Upload and process one multipart log file |
+| `GET` | `/api/imports` | List import history with `limit` and `status` filters |
+| `GET` | `/api/imports/<import_id>` | Retrieve one import and its rejection details |
+| `GET` | `/api/imports/<import_id>/errors` | Retrieve rejected lines for one import |
+
+PowerShell example:
+
+```powershell
+curl.exe -X POST `
+  -F "file=@tests/fixtures/valid_auth.log;type=text/plain" `
+  -F "run_detections=true" `
+  -F "year=2026" `
+  http://127.0.0.1:5000/api/imports
+
+curl.exe "http://127.0.0.1:5000/api/imports?status=completed&limit=20"
+curl.exe "http://127.0.0.1:5000/api/imports/1"
+```
+
+The normal response envelope remains:
+
+```json
+{
+  "success": true,
+  "data": {
+    "total_lines": 4,
+    "parsed_events": 4,
+    "inserted_events": 4,
+    "duplicate_events": 0,
+    "rejected_lines": 0,
+    "alerts_inserted": 2
+  }
+}
+```
+
+### Import CLI
+
+The CLI uses the same importer, parser, database functions, and detector as the
+API:
+
+```powershell
+python src/cli.py import-log tests/fixtures/valid_auth.log
+python src/cli.py import-log tests/fixtures/valid_auth.log --year 2026
+python src/cli.py import-log tests/fixtures/valid_auth.log --no-detect
+python src/cli.py imports
+python src/cli.py imports --status completed --limit 20
+python src/cli.py import-details --import-id 1
+```
+
+Only the explicit local path passed to `import-log` is read. The HTTP API never
+accepts or reads a client-supplied server path.
+
+### Automated browser tests
+
+The Playwright suite runs against the production-style Docker stack and covers
+the complete user journey: upload, updated statistics, event and alert filters,
+local summary, local RAG enrichment with citations, duplicate re-upload, reload
+persistence, invalid/empty/oversized/mixed inputs, safe rendering, and API
+unavailability.
+
+Install the pinned dependencies and Chromium once:
+
+```powershell
+cd frontend
+npm ci
+npx playwright install chromium
+```
+
+Start the stack and run the browser suite:
+
+```powershell
+cd ..
+docker compose up --build -d
+cd frontend
+npm run test:e2e
+```
+
+Run all unit, component, build, and end-to-end checks:
+
+```powershell
+cd ..
+python -m unittest discover -s tests -v
+cd frontend
+npm test -- --run
+npm run build
+npm run test:e2e
+```
+
+Import history and structured records persist in the existing SQLite volume
+across normal container recreation. Raw uploaded files do not. There is no
+authentication or per-user audit identity yet, so the API remains intended for
+trusted local development and must not be exposed directly to untrusted
+networks.
+
 ## Status
 
-Milestone 11 is implemented on the `codex/milestone-11-local-rag` branch.
+Milestone 12 is implemented on the
+`codex/milestone-12-log-upload-e2e` branch.

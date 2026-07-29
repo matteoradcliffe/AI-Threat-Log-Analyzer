@@ -1,0 +1,4 @@
+Jul 29 12:00:01 host sshd[1001]: Failed password for alice from 192.0.2.200 port 22 ssh2
+Jul 29 12:01:01 host sshd[1002]: Failed password for alice from 192.0.2.200 port 22 ssh2
+Jul 29 12:02:01 host sshd[1003]: Failed password for alice from 192.0.2.200 port 22 ssh2
+Jul 29 12:03:01 host sshd[1004]: Accepted password for alice from 192.0.2.200 port 22 ssh2

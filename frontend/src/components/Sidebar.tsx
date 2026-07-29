@@ -8,7 +8,8 @@ interface SidebarProps {
 const items: Array<{ id: PageName; label: string; marker: string }> = [
   { id: "dashboard", label: "Dashboard", marker: "D" },
   { id: "alerts", label: "Alerts", marker: "A" },
-  { id: "events", label: "Events", marker: "E" }
+  { id: "events", label: "Events", marker: "E" },
+  { id: "imports", label: "Import Logs", marker: "I" }
 ];
 
 export function Sidebar({ activePage, onNavigate }: SidebarProps) {

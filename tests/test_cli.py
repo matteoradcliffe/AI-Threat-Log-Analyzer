@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 
 SRC_DIRECTORY = Path(__file__).resolve().parent.parent / "src"
+FIXTURE_DIRECTORY = Path(__file__).resolve().parent / "fixtures"
 sys.path.insert(0, str(SRC_DIRECTORY))
 
 from cli import main as cli_main  # noqa: E402
@@ -261,6 +262,35 @@ class CliTests(unittest.TestCase):
             )
         self.assertEqual(ai_code, 1)
         self.assertIn("Missing AI configuration", ai_errors.getvalue())
+
+    def test_cli_log_import_history_and_details(self) -> None:
+        path = FIXTURE_DIRECTORY / "mixed_auth.log"
+        output = self.run_cli(
+            ["import-log", str(path), "--no-detect", "--year", "2026"]
+        )
+        self.assertIn("Status:           completed", output)
+        self.assertIn("Parsed lines:     2", output)
+        self.assertIn("Rejected lines:   4", output)
+        self.assertIn("Detections run:   no", output)
+        history = self.run_cli(["imports"])
+        self.assertIn("mixed_auth.log", history)
+        detail = self.run_cli(["import-details", "--import-id", "1"])
+        self.assertIn("Rejected lines", detail)
+        self.assertIn("Malformed timestamp", detail)
+
+    def test_cli_log_import_runs_detections_and_handles_invalid_path(self) -> None:
+        path = FIXTURE_DIRECTORY / "valid_auth.log"
+        output = self.run_cli(["import-log", str(path)])
+        self.assertIn("Detections run:   yes", output)
+        self.assertIn("New events:       4", output)
+        errors = io.StringIO()
+        with redirect_stderr(errors):
+            exit_code = cli_main(
+                ["import-log", str(FIXTURE_DIRECTORY / "missing.log")],
+                database_path=self.database_path,
+            )
+        self.assertEqual(exit_code, 1)
+        self.assertIn("was not found", errors.getvalue())
 
     def test_cli_ai_summary_reports_missing_configuration(self) -> None:
         errors = io.StringIO()

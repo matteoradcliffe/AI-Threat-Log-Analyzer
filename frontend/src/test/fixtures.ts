@@ -3,7 +3,8 @@ import type {
   AlertEnrichment,
   AlertSummary,
   AuthEvent,
-  DashboardStats
+  DashboardStats,
+  LogImport
 } from "../types";
 
 export const summaryFixture: AlertSummary = {
@@ -96,4 +97,31 @@ export const statsFixture: DashboardStats = {
     { source_ip: "192.0.2.10", event_count: 18 },
     { source_ip: "198.51.100.7", event_count: 9 },
   ],
+};
+
+export const importFixture: LogImport = {
+  id: 21,
+  original_filename: "mixed_auth.log",
+  file_hash: "0123456789abcdef0123456789abcdef",
+  file_size: 620,
+  total_lines: 6,
+  parsed_lines: 2,
+  rejected_lines: 4,
+  inserted_events: 2,
+  duplicate_events: 0,
+  detections_run: true,
+  alerts_detected: 1,
+  alerts_inserted: 1,
+  status: "completed",
+  error_message: null,
+  imported_at: "2026-07-29T15:00:00",
+  errors: [
+    {
+      id: 1,
+      import_id: 21,
+      line_number: 2,
+      raw_line: "<script>alert('not rendered')</script>",
+      reason: "Unsupported SSH authentication log format"
+    }
+  ]
 };

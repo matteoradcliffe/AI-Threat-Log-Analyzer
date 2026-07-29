@@ -8,7 +8,8 @@ import type {
   AuthEvent,
   DashboardStats,
   DetectionResult,
-  EventFilters
+  EventFilters,
+  LogImport
 } from "../types";
 
 const configuredBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim();
@@ -159,4 +160,29 @@ export function generateEnrichment(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ use_ai: useAi })
   });
+}
+
+export function uploadLog(
+  file: File,
+  runDetections = true,
+  defaultYear = 2026
+): Promise<LogImport> {
+  const form = new FormData();
+  form.set("file", file);
+  form.set("run_detections", String(runDetections));
+  form.set("default_year", String(defaultYear));
+  return requestData("/api/imports", { method: "POST", body: form });
+}
+
+export function getImports(
+  limit = 50,
+  status?: LogImport["status"]
+): Promise<LogImport[]> {
+  return requestData(
+    `/api/imports${queryString({ limit, status })}`
+  );
+}
+
+export function getImport(importId: number): Promise<LogImport> {
+  return requestData(`/api/imports/${importId}`);
 }

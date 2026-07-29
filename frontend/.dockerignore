@@ -2,6 +2,10 @@ node_modules
 dist
 .env*
 src/test
+e2e
+playwright-report
+test-results
+playwright.config.ts
 *.tsbuildinfo
 npm-debug.log*
 .DS_Store

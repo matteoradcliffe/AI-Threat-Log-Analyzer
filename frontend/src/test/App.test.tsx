@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -7,6 +7,7 @@ import {
   alertFixture,
   enrichmentFixture,
   eventFixture,
+  importFixture,
   statsFixture,
   summaryFixture,
 } from "./fixtures";
@@ -21,6 +22,9 @@ const apiMocks = vi.hoisted(() => ({
   runDetections: vi.fn(),
   generateSummary: vi.fn(),
   generateEnrichment: vi.fn(),
+  uploadLog: vi.fn(),
+  getImports: vi.fn(),
+  getImport: vi.fn(),
   getErrorMessage: (error: unknown) =>
     error instanceof Error ? error.message : "Unexpected API error.",
 }));
@@ -41,6 +45,9 @@ beforeEach(() => {
   });
   apiMocks.generateSummary.mockResolvedValue(summaryFixture);
   apiMocks.generateEnrichment.mockResolvedValue(enrichmentFixture);
+  apiMocks.uploadLog.mockResolvedValue(importFixture);
+  apiMocks.getImports.mockResolvedValue([importFixture]);
+  apiMocks.getImport.mockResolvedValue(importFixture);
 });
 
 describe("dashboard", () => {
@@ -206,6 +213,101 @@ describe("alert investigations", () => {
         "Missing AI configuration: AI_PROVIDER, AI_MODEL, AI_API_KEY."
       )
     ).toHaveLength(2);
+  });
+});
+
+describe("log imports", () => {
+  it("selects and uploads a log, then shows results and history", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Import Logs" }));
+    expect(await screen.findByText("Import history")).toBeInTheDocument();
+    expect(screen.getByText("mixed_auth.log")).toBeInTheDocument();
+
+    const file = new File(["valid log content"], "valid_auth.log", {
+      type: "text/plain",
+    });
+    await user.upload(screen.getByLabelText("Authentication log file"), file);
+    expect(screen.getByText("valid_auth.log")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Upload and import" }));
+
+    expect(apiMocks.uploadLog).toHaveBeenCalledWith(file, true, 2026);
+    expect(await screen.findByText("Import complete: 2 new events, 0 duplicates."))
+      .toBeInTheDocument();
+    expect(
+      screen.getByText(/Detections were/, { selector: ".result-panel p" }),
+    ).toHaveTextContent("Detections were run.");
+    expect(screen.getByRole("button", { name: "Open Events" })).toBeInTheDocument();
+    expect(apiMocks.getImports).toHaveBeenCalled();
+  });
+
+  it("supports drag and drop, processing state, and duplicate results", async () => {
+    const user = userEvent.setup();
+    const duplicate = {
+      ...importFixture,
+      inserted_events: 0,
+      duplicate_events: 2,
+    };
+    let resolveUpload: (value: typeof duplicate) => void = () => undefined;
+    apiMocks.uploadLog.mockReturnValue(
+      new Promise((resolve) => {
+        resolveUpload = resolve;
+      }),
+    );
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Import Logs" }));
+    const dropZone = screen
+      .getByText("Drop an SSH authentication log here")
+      .closest(".drop-zone");
+    const file = new File(["log"], "duplicate_auth.log", { type: "text/plain" });
+    fireEvent.drop(dropZone!, { dataTransfer: { files: [file] } });
+    await user.click(screen.getByRole("button", { name: "Upload and import" }));
+    expect(
+      screen.getByRole("button", { name: "Processing upload..." }),
+    ).toBeDisabled();
+    resolveUpload(duplicate);
+    expect(
+      await screen.findByText("Import complete: 0 new events, 2 duplicates."),
+    ).toBeInTheDocument();
+  });
+
+  it("validates extensions and size before uploading", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Import Logs" }));
+    const input = screen.getByLabelText("Authentication log file");
+    fireEvent.change(input, {
+      target: {
+        files: [new File(["data"], "events.csv", { type: "text/csv" })],
+      },
+    });
+    expect(
+      screen.getByText("Choose a .log or .txt SSH authentication log."),
+    ).toBeInTheDocument();
+
+    const oversized = new File(["x"], "large.log", { type: "text/plain" });
+    Object.defineProperty(oversized, "size", { value: 10 * 1024 * 1024 + 1 });
+    fireEvent.change(input, { target: { files: [oversized] } });
+    expect(screen.getByText("The selected file exceeds 10 MB.")).toBeInTheDocument();
+    expect(apiMocks.uploadLog).not.toHaveBeenCalled();
+  });
+
+  it("shows rejected lines as text and handles API failures", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Import Logs" }));
+    await user.click(screen.getByRole("row", { name: "Open import 21" }));
+    expect(await screen.findByText(/Line 2:/)).toBeInTheDocument();
+    expect(
+      screen.getByText("<script>alert('not rendered')</script>"),
+    ).toBeInTheDocument();
+    expect(document.querySelectorAll("script")).toHaveLength(0);
+
+    apiMocks.uploadLog.mockRejectedValue(new Error("API unavailable"));
+    const file = new File(["log"], "valid.log", { type: "text/plain" });
+    await user.upload(screen.getByLabelText("Authentication log file"), file);
+    await user.click(screen.getByRole("button", { name: "Upload and import" }));
+    expect(await screen.findAllByText("API unavailable")).toHaveLength(2);
   });
 });
 

@@ -29,6 +29,7 @@ from database import (
     create_alerts_table,
     create_auth_events_table,
     create_knowledge_tables,
+    create_log_import_tables,
     get_alert_by_id,
     get_alert_summary,
     get_alerts,
@@ -39,6 +40,7 @@ from database import (
     get_events_by_ip,
     get_events_by_type,
     get_events_by_username,
+    get_log_imports,
     insert_alert_summary,
     insert_alerts,
     open_database,
@@ -46,7 +48,9 @@ from database import (
 from detector import run_all_detections
 from enrichment import KnowledgeUnavailableError, generate_alert_enrichment
 from knowledge_ingest import ingest_knowledge_directory
+from log_importer import LogImportError, get_import_result, import_log_file
 from retriever import search_knowledge
+from time_utils import DEFAULT_LOG_YEAR
 
 
 EVENT_TYPE_ALIASES = {
@@ -67,6 +71,16 @@ def _knowledge_limit(value: str) -> int:
     if not 1 <= limit <= 20:
         raise argparse.ArgumentTypeError("limit must be between 1 and 20")
     return limit
+
+
+def _log_year(value: str) -> int:
+    try:
+        year = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("year must be an integer") from error
+    if not 1 <= year <= 9999:
+        raise argparse.ArgumentTypeError("year must be between 1 and 9999")
+    return year
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -159,6 +173,36 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Ask the configured AI to explain only the retrieved evidence.",
     )
+
+    import_parser = subparsers.add_parser(
+        "import-log", help="Safely import one local SSH authentication log."
+    )
+    import_parser.add_argument("path", type=Path)
+    import_parser.add_argument(
+        "--no-detect",
+        dest="run_detections",
+        action="store_false",
+        help="Import events without running detections afterward.",
+    )
+    import_parser.add_argument(
+        "--year",
+        type=_log_year,
+        default=DEFAULT_LOG_YEAR,
+        help="Year absent from syslog lines.",
+    )
+
+    imports_parser = subparsers.add_parser(
+        "imports", help="Show recent log-import history."
+    )
+    imports_parser.add_argument("--limit", type=_knowledge_limit, default=20)
+    imports_parser.add_argument(
+        "--status", choices=("processing", "completed", "failed")
+    )
+
+    import_detail_parser = subparsers.add_parser(
+        "import-details", help="Show one import and its rejected lines."
+    )
+    import_detail_parser.add_argument("--import-id", type=int, required=True)
     return parser
 
 
@@ -516,6 +560,101 @@ def _enrich(arguments: argparse.Namespace, database_path: str | Path) -> bool:
     return True
 
 
+def _print_import_result(result: dict[str, object]) -> None:
+    """Display the stable import counts shared by CLI and API."""
+    print(f"Import ID:        {result['id']}")
+    print(f"Filename:         {result['original_filename']}")
+    print(f"Status:           {result['status']}")
+    print(f"Total lines:      {result['total_lines']}")
+    print(f"Parsed lines:     {result['parsed_lines']}")
+    print(f"Rejected lines:   {result['rejected_lines']}")
+    print(f"New events:       {result['inserted_events']}")
+    print(f"Duplicate events: {result['duplicate_events']}")
+    print(f"Detections run:   {'yes' if result['detections_run'] else 'no'}")
+    print(f"Alerts detected:  {result['alerts_detected']}")
+    print(f"New alerts:       {result['alerts_inserted']}")
+    if result.get("error_message"):
+        print(f"Error:            {result['error_message']}")
+
+
+def _import_log(arguments: argparse.Namespace, database_path: str | Path) -> bool:
+    with closing(open_database(database_path)) as connection:
+        result = import_log_file(
+            connection,
+            arguments.path,
+            run_detections=arguments.run_detections,
+            default_year=arguments.year,
+        )
+    _print_import_result(result)
+    return True
+
+
+def _show_imports(arguments: argparse.Namespace, database_path: str | Path) -> None:
+    with closing(open_database(database_path)) as connection:
+        create_log_import_tables(connection)
+        imports = get_log_imports(
+            connection, limit=arguments.limit, status=arguments.status
+        )
+    if not imports:
+        print("No log imports found.")
+        return
+    rows = [
+        (
+            item["id"],
+            item["imported_at"],
+            item["original_filename"],
+            item["status"],
+            item["total_lines"],
+            item["inserted_events"],
+            item["duplicate_events"],
+            item["rejected_lines"],
+        )
+        for item in imports
+    ]
+    print(
+        format_table(
+            [
+                "ID",
+                "Imported",
+                "Filename",
+                "Status",
+                "Lines",
+                "New Events",
+                "Duplicates",
+                "Rejected",
+            ],
+            rows,
+        )
+    )
+
+
+def _show_import_detail(
+    arguments: argparse.Namespace, database_path: str | Path
+) -> bool:
+    if arguments.import_id <= 0:
+        print("Import ID must be a positive integer.", file=sys.stderr)
+        return False
+    with closing(open_database(database_path)) as connection:
+        create_log_import_tables(connection)
+        result = get_import_result(connection, arguments.import_id)
+    if result is None:
+        print(f"Import ID {arguments.import_id} was not found.", file=sys.stderr)
+        return False
+    _print_import_result(result)
+    print(f"File hash:        {result['file_hash']}")
+    errors = result.get("errors", [])
+    if errors:
+        print("\nRejected lines")
+        for error in errors:
+            print(
+                f"- Line {error['line_number']}: {error['reason']}\n"
+                f"  {error['raw_line']}"
+            )
+    else:
+        print("\nNo rejected lines.")
+    return True
+
+
 def main(
     argv: Sequence[str] | None = None,
     database_path: str | Path = DEFAULT_DATABASE_PATH,
@@ -534,13 +673,20 @@ def main(
             return 0 if _summarize(arguments, database_path) else 1
         elif arguments.command == "knowledge":
             _run_knowledge(arguments, database_path)
-        else:
+        elif arguments.command == "enrich":
             return 0 if _enrich(arguments, database_path) else 1
+        elif arguments.command == "import-log":
+            return 0 if _import_log(arguments, database_path) else 1
+        elif arguments.command == "imports":
+            _show_imports(arguments, database_path)
+        else:
+            return 0 if _show_import_detail(arguments, database_path) else 1
         return 0
     except (
         AIConfigurationError,
         AIProviderError,
         KnowledgeUnavailableError,
+        LogImportError,
         ValueError,
     ) as error:
         print(f"Error: {error}", file=sys.stderr)

@@ -19,6 +19,10 @@ const titles: Record<PageName, { title: string; description: string }> = {
   events: {
     title: "Authentication events",
     description: "Search normalized SSH activity and supporting evidence"
+  },
+  imports: {
+    title: "Import SSH logs",
+    description: "Upload, validate, and track authentication-log ingestion"
   }
 };
 

@@ -38,33 +38,46 @@ def parse_auth_log_line(
     Only OpenSSH ``Failed password`` and ``Accepted password`` messages are
     supported in this milestone. The original line is retained for auditing.
     """
+    event, _ = parse_auth_log_line_with_reason(line, default_year)
+    return event
+
+
+def parse_auth_log_line_with_reason(
+    line: str, default_year: int = DEFAULT_LOG_YEAR
+) -> tuple[AuthEvent | None, str | None]:
+    """Parse one line and return a safe rejection reason when unsupported."""
     raw_message = line.rstrip("\r\n")
+    if not raw_message.strip():
+        return None, "Blank line"
     match = SSH_AUTH_PATTERN.fullmatch(raw_message)
     if match is None:
-        return None
+        return None, "Unsupported SSH authentication log format"
 
     timestamp = match.group("timestamp")
     event_timestamp = normalize_syslog_timestamp(timestamp, default_year)
     if event_timestamp is None:
-        return None
+        return None, "Malformed timestamp"
 
     ip_address = match.group("ip_address")
     try:
         # Reject text that matches the log shape but is not a valid IPv4/IPv6 address.
         ipaddress.ip_address(ip_address)
     except ValueError:
-        return None
+        return None, "Malformed IP address"
 
     result = match.group("result")
     event_type = "failed_password" if result == "Failed" else "accepted_password"
     is_invalid_user = "invalid user" in raw_message
 
-    return {
-        "timestamp": timestamp,
-        "event_timestamp": event_timestamp,
-        "username": match.group("username"),
-        "ip_address": ip_address,
-        "event_type": event_type,
-        "is_invalid_user": is_invalid_user,
-        "raw_message": raw_message,
-    }
+    return (
+        {
+            "timestamp": timestamp,
+            "event_timestamp": event_timestamp,
+            "username": match.group("username"),
+            "ip_address": ip_address,
+            "event_type": event_type,
+            "is_invalid_user": is_invalid_user,
+            "raw_message": raw_message,
+        },
+        None,
+    )

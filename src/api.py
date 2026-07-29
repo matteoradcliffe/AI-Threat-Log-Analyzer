@@ -32,6 +32,7 @@ from database import (
     create_alerts_table,
     create_auth_events_table,
     create_knowledge_tables,
+    create_log_import_tables,
     get_alert_by_id,
     get_alert_enrichment,
     get_alert_summary,
@@ -39,6 +40,9 @@ from database import (
     get_dashboard_stats,
     get_event_by_id,
     get_events_filtered,
+    get_log_import,
+    get_log_import_errors,
+    get_log_imports,
     insert_alert_summary,
     insert_alerts,
     open_database,
@@ -46,7 +50,13 @@ from database import (
 from detector import run_all_detections
 from enrichment import KnowledgeUnavailableError, generate_alert_enrichment
 from knowledge_ingest import KnowledgeIngestError, ingest_knowledge_directory
+from log_importer import (
+    LogImportError,
+    LogUploadTooLargeError,
+    import_log_stream,
+)
 from retriever import search_knowledge
+from time_utils import DEFAULT_LOG_YEAR
 
 
 EVENT_TYPE_ALIASES = {
@@ -62,6 +72,7 @@ ALERT_TYPES = {
     "invalid_user_enumeration",
 }
 SEVERITIES = {"medium", "high", "critical"}
+IMPORT_STATUSES = {"processing", "completed", "failed"}
 MAX_LIMIT = 1000
 TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%S"
 
@@ -88,6 +99,7 @@ def _initialize_database(database_path: str | Path) -> None:
         create_alert_summaries_table(connection)
         create_knowledge_tables(connection)
         create_alert_enrichments_table(connection)
+        create_log_import_tables(connection)
 
 
 def _validate_allowed_query_parameters(allowed: set[str]) -> None:
@@ -228,6 +240,45 @@ def _validate_empty_json_body() -> None:
         )
 
 
+def _parse_form_boolean(name: str, default: bool) -> bool:
+    """Parse one optional multipart boolean without accepting ambiguous values."""
+    value = request.form.get(name)
+    if value is None:
+        return default
+    normalized = value.strip().lower()
+    if normalized in {"true", "1", "yes", "on"}:
+        return True
+    if normalized in {"false", "0", "no", "off"}:
+        return False
+    raise RequestValidationError(f"{name} must be true or false")
+
+
+def _parse_default_year() -> int:
+    """Parse the optional parser year supplied with a multipart upload."""
+    value = request.form.get("default_year")
+    if value is None or not value.strip():
+        return DEFAULT_LOG_YEAR
+    try:
+        year = int(value)
+    except ValueError as error:
+        raise RequestValidationError("default_year must be an integer") from error
+    if not 1 <= year <= 9999:
+        raise RequestValidationError("default_year must be between 1 and 9999")
+    return year
+
+
+def _max_upload_size_bytes() -> int:
+    """Read the positive upload limit in MiB without exposing configuration."""
+    value = os.environ.get("MAX_UPLOAD_SIZE_MB", "10")
+    try:
+        megabytes = int(value)
+    except ValueError as error:
+        raise ValueError("MAX_UPLOAD_SIZE_MB must be an integer") from error
+    if not 1 <= megabytes <= 63:
+        raise ValueError("MAX_UPLOAD_SIZE_MB must be between 1 and 63")
+    return megabytes * 1024 * 1024
+
+
 def _summary_response_data(summary: AlertSummary, created: bool) -> dict[str, object]:
     """Add creation state without changing the stored summary record."""
     return {**summary, "created": created}
@@ -260,6 +311,10 @@ def create_app(database_path: str | Path | None = None) -> Flask:
     )
     app.config["DATABASE_PATH"] = str(configured_path)
     app.config["JSON_SORT_KEYS"] = False
+    app.config["MAX_UPLOAD_SIZE_BYTES"] = _max_upload_size_bytes()
+    app.config["MAX_CONTENT_LENGTH"] = (
+        app.config["MAX_UPLOAD_SIZE_BYTES"] + 1024 * 1024
+    )
     _configure_cors(app)
     _initialize_database(app.config["DATABASE_PATH"])
 
@@ -491,6 +546,67 @@ def create_app(database_path: str | Path | None = None) -> Flask:
         status = 201 if created else 200
         return _success({**enrichment, "created": created}, status)
 
+    @app.post("/api/imports")
+    def upload_log_import() -> tuple[Response, int]:
+        allowed_form_fields = {"run_detections", "default_year"}
+        unknown_fields = set(request.form) - allowed_form_fields
+        if unknown_fields:
+            raise RequestValidationError(
+                f"Unsupported form field(s): {', '.join(sorted(unknown_fields))}"
+            )
+        if set(request.files) - {"file"}:
+            raise RequestValidationError("Only one file field named file is supported")
+        uploaded = request.files.get("file")
+        if uploaded is None or not uploaded.filename:
+            raise RequestValidationError("A file upload is required")
+        run_detections = _parse_form_boolean("run_detections", True)
+        default_year = _parse_default_year()
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            try:
+                result = import_log_stream(
+                    connection,
+                    uploaded.stream,
+                    uploaded.filename,
+                    run_detections=run_detections,
+                    default_year=default_year,
+                    max_size_bytes=app.config["MAX_UPLOAD_SIZE_BYTES"],
+                )
+            except LogUploadTooLargeError as error:
+                return _error(str(error), 413)
+            except LogImportError as error:
+                return _error(str(error), 400)
+        return _success(result, 201)
+
+    @app.get("/api/imports")
+    def list_log_imports() -> tuple[Response, int]:
+        _validate_allowed_query_parameters({"limit", "status"})
+        limit = _validate_limit(_optional_text("limit")) or 50
+        status = _normalize_choice(
+            _optional_text("status"), "status", IMPORT_STATUSES
+        )
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            imports = get_log_imports(connection, limit=limit, status=status)
+        return _success(imports)
+
+    @app.get("/api/imports/<import_id>")
+    def log_import_detail(import_id: str) -> tuple[Response, int]:
+        identifier = _validate_positive_id(import_id, "import_id")
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            result = get_log_import(connection, identifier)
+        if result is None:
+            return _error("Import not found", 404)
+        return _success(result)
+
+    @app.get("/api/imports/<import_id>/errors")
+    def log_import_errors(import_id: str) -> tuple[Response, int]:
+        identifier = _validate_positive_id(import_id, "import_id")
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            result = get_log_import(connection, identifier, include_errors=False)
+            if result is None:
+                return _error("Import not found", 404)
+            errors = get_log_import_errors(connection, identifier)
+        return _success(errors)
+
     @app.get("/api/stats")
     def stats() -> tuple[Response, int]:
         with closing(open_database(app.config["DATABASE_PATH"])) as connection:
@@ -510,6 +626,10 @@ def create_app(database_path: str | Path | None = None) -> Flask:
     @app.errorhandler(405)
     def handle_method_not_allowed(error: Exception) -> tuple[Response, int]:
         return _error("Method not allowed", 405)
+
+    @app.errorhandler(413)
+    def handle_request_too_large(error: Exception) -> tuple[Response, int]:
+        return _error("Uploaded file exceeds the configured size limit", 413)
 
     @app.errorhandler(Exception)
     def handle_unexpected_error(error: Exception) -> tuple[Response, int]:
