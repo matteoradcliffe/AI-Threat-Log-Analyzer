@@ -1,0 +1,9 @@
+node_modules
+dist
+.env*
+src/test
+*.tsbuildinfo
+npm-debug.log*
+.DS_Store
+.idea
+.vscode

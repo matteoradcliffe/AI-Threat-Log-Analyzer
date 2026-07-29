@@ -445,7 +445,152 @@ Frontend tests mock every API request and do not require Flask, network access,
 or AI credentials. The Vite build is a verification artifact only; this
 milestone does not add production deployment configuration.
 
+## Milestone 10: Docker Compose packaging
+
+Docker Compose can run the full application with a production-style local
+topology:
+
+```text
+Browser -> Nginx frontend -> /api proxy -> Gunicorn/Flask -> SQLite volume
+```
+
+Nginx serves the compiled React assets and forwards relative `/api` requests to
+the private Compose service name. Gunicorn runs Flask without debug mode. A
+named volume stores SQLite data outside the image layers so events, alerts, and
+summaries survive normal container replacement.
+
+### Prerequisites and one-command startup
+
+Install Docker Desktop (Windows or macOS) or Docker Engine with the Compose
+plugin (Linux). Confirm the engine is running:
+
+```powershell
+docker --version
+docker compose version
+docker info
+```
+
+Optional: create a local Docker environment file. It is safe to skip this when
+AI summaries are not needed.
+
+```powershell
+Copy-Item .env.docker.example .env
+```
+
+From the repository root, build and start both services:
+
+```powershell
+docker compose up --build
+```
+
+Open `http://localhost:8080`. The backend is also bound to the local machine at
+`http://localhost:5000` for debugging. Both published ports use the loopback
+interface and are not exposed on every host network interface.
+
+Use detached mode when desired:
+
+```powershell
+docker compose up --build -d
+docker compose ps
+docker compose logs -f
+```
+
+The frontend waits for the backend health check before starting. Its own health
+check goes through Nginx to `GET /api/health`, so it does not report healthy
+while the API is unavailable.
+
+### Optional sample data
+
+A new named volume starts with an empty migrated database. Load the bundled
+sample SSH events and rule-generated alerts for a portfolio demonstration:
+
+```powershell
+docker compose exec backend python src/main.py
+```
+
+The import is duplicate-safe. Refresh `http://localhost:8080` afterward.
+
+### Stop, rebuild, and view logs
+
+Stop and remove the containers while preserving SQLite data:
+
+```powershell
+docker compose down
+```
+
+Rebuild after dependency or Dockerfile changes:
+
+```powershell
+docker compose up --build -d
+```
+
+Inspect status and logs:
+
+```powershell
+docker compose ps
+docker compose logs -f
+docker compose logs -f backend
+docker compose logs -f frontend
+```
+
+### Database persistence and intentional reset
+
+SQLite is stored at `/app/data/threat_log.db` inside the backend and mounted
+from the named volume `ai-threat-log-analyzer-data`. Keep `DATABASE_PATH` under
+`/app/data` when overriding it or the file will not use the persistent mount.
+
+Normal `docker compose down` preserves the volume. To intentionally and
+irreversibly delete the Docker-managed events, alerts, and summaries:
+
+```powershell
+docker compose down --volumes
+```
+
+The next `docker compose up --build` creates a new empty database. This command
+does not delete a separate database created by the non-Docker workflow.
+
+### Optional AI configuration
+
+Local rule-based summaries and every non-AI feature work with the AI variables
+empty. For AI summaries, copy `.env.docker.example` to the Git-ignored `.env`
+file and set:
+
+```dotenv
+AI_PROVIDER=openai
+AI_MODEL=your-supported-model
+AI_API_KEY=your-api-key
+```
+
+Never prefix the key with `VITE_`; Vite variables are embedded into browser
+assets. Compose passes the key only to the backend process. AI output may still
+be incorrect and must be checked against stored evidence.
+
+### Troubleshooting
+
+* If Compose cannot connect to the Docker API, start Docker Desktop or the
+  Docker daemon and retry `docker info`.
+* If port 8080 or 5000 is already in use, stop the conflicting local process or
+  change the host-side port in `docker-compose.yml`.
+* If a service is unhealthy, run `docker compose ps` and
+  `docker compose logs --tail 100 backend frontend`.
+* If the UI loads but API requests fail, verify both services are healthy and
+  request `http://localhost:8080/api/health`.
+* If an AI request reports missing configuration, either populate the optional
+  AI variables and recreate the backend or use the local summary button.
+
+The original non-Docker development workflow remains available:
+
+```powershell
+# Terminal 1
+$env:FRONTEND_ORIGIN = "http://localhost:5173"
+python src/api.py
+
+# Terminal 2
+cd frontend
+npm run dev
+```
+
 ## Status
 
-Milestone 9 is implemented locally on the `codex/milestone-9-react-dashboard`
-branch.
+Milestone 10 is implemented locally on the
+`codex/milestone-10-docker-packaging` branch.
