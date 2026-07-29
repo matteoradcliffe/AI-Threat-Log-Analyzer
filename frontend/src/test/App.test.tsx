@@ -1,0 +1,187 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import App from "../App";
+import {
+  alertFixture,
+  eventFixture,
+  statsFixture,
+  summaryFixture,
+} from "./fixtures";
+
+const apiMocks = vi.hoisted(() => ({
+  getHealth: vi.fn(),
+  getStats: vi.fn(),
+  getEvents: vi.fn(),
+  getEvent: vi.fn(),
+  getAlerts: vi.fn(),
+  getAlert: vi.fn(),
+  runDetections: vi.fn(),
+  generateSummary: vi.fn(),
+  getErrorMessage: (error: unknown) =>
+    error instanceof Error ? error.message : "Unexpected API error.",
+}));
+
+vi.mock("../services/api", () => apiMocks);
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  apiMocks.getHealth.mockResolvedValue({ status: "ok" });
+  apiMocks.getStats.mockResolvedValue(statsFixture);
+  apiMocks.getAlerts.mockResolvedValue([alertFixture]);
+  apiMocks.getAlert.mockResolvedValue(alertFixture);
+  apiMocks.getEvents.mockResolvedValue([eventFixture]);
+  apiMocks.runDetections.mockResolvedValue({
+    detected_count: 4,
+    inserted_count: 2,
+    detected_by_type: { ssh_brute_force: 4 },
+  });
+  apiMocks.generateSummary.mockResolvedValue(summaryFixture);
+});
+
+describe("dashboard", () => {
+  it("renders dashboard statistics", async () => {
+    render(<App />);
+
+    expect(await screen.findByText("42")).toBeInTheDocument();
+    expect(screen.getByText("7")).toBeInTheDocument();
+    expect(screen.getByText("36")).toBeInTheDocument();
+    expect(screen.getByText("6")).toBeInTheDocument();
+    expect(screen.getByText("Most active source IPs")).toBeInTheDocument();
+  });
+
+  it("shows the API unavailable state without exposing a traceback", async () => {
+    apiMocks.getHealth.mockRejectedValue(new Error("Connection refused"));
+    apiMocks.getStats.mockRejectedValue(
+      new Error("API unavailable. Start the Flask service and try again."),
+    );
+
+    render(<App />);
+
+    expect(await screen.findByText("API unavailable")).toBeInTheDocument();
+    expect(
+      screen.getByText("API unavailable. Start the Flask service and try again."),
+    ).toBeInTheDocument();
+  });
+
+  it("shows loading and empty states", async () => {
+    apiMocks.getStats.mockReturnValue(new Promise(() => undefined));
+    render(<App />);
+    expect(screen.getByRole("status")).toHaveTextContent("Loading investigation data");
+
+    const user = userEvent.setup();
+    apiMocks.getAlerts.mockResolvedValue([]);
+    await user.click(screen.getByRole("button", { name: "Alerts" }));
+    expect(await screen.findByText("No alerts found")).toBeInTheDocument();
+  });
+});
+
+describe("alert investigations", () => {
+  it("renders and filters the alert table", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Alerts" }));
+
+    expect(await screen.findByText("SSH Brute Force")).toBeInTheDocument();
+    expect(screen.getByText("192.0.2.10")).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText("Severity"), "high");
+    await user.click(screen.getByRole("button", { name: "Apply filters" }));
+
+    await waitFor(() =>
+      expect(apiMocks.getAlerts).toHaveBeenLastCalledWith(
+        expect.objectContaining({ severity: "high" }),
+      ),
+    );
+  });
+
+  it("opens an accessible alert details dialog", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Alerts" }));
+    await screen.findByText("SSH Brute Force");
+
+    await user.click(screen.getByRole("row", { name: "Open alert 1" }));
+
+    const dialog = screen.getByRole("dialog", { name: "Possible SSH brute force" });
+    expect(within(dialog).getByText("alice")).toBeInTheDocument();
+    expect(within(dialog).getByText("Observed rule evidence")).toBeInTheDocument();
+  });
+
+  it("generates and displays a local summary", async () => {
+    const user = userEvent.setup();
+    apiMocks.getAlert.mockResolvedValue({
+      ...alertFixture,
+      summary: summaryFixture,
+    });
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Alerts" }));
+    await screen.findByText("SSH Brute Force");
+    await user.click(screen.getByRole("row", { name: "Open alert 1" }));
+    await user.click(screen.getByRole("button", { name: "Generate local summary" }));
+
+    expect(apiMocks.generateSummary).toHaveBeenCalledWith(1, false);
+    expect(await screen.findByText(summaryFixture.summary)).toBeInTheDocument();
+  });
+
+  it("displays a safe AI configuration error from the API", async () => {
+    const user = userEvent.setup();
+    apiMocks.generateSummary.mockRejectedValue(
+      new Error("AI configuration is missing. Set AI_PROVIDER, AI_MODEL, and AI_API_KEY."),
+    );
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Alerts" }));
+    await screen.findByText("SSH Brute Force");
+    await user.click(screen.getByRole("row", { name: "Open alert 1" }));
+    await user.click(screen.getByRole("button", { name: "Generate AI summary" }));
+
+    expect(
+      await screen.findAllByText(
+        "AI configuration is missing. Set AI_PROVIDER, AI_MODEL, and AI_API_KEY.",
+      ),
+    ).toHaveLength(2);
+  });
+});
+
+describe("event investigations and detection controls", () => {
+  it("renders and filters the event table", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Events" }));
+
+    expect(await screen.findByText("alice")).toBeInTheDocument();
+    expect(screen.getByText("Failed Password")).toBeInTheDocument();
+    expect(screen.getByText("No")).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Source IP"), "198.51.100.4");
+    await user.type(screen.getByLabelText("Username"), "root");
+    await user.selectOptions(screen.getByLabelText("Event type"), "failed_password");
+    await user.click(screen.getByRole("button", { name: "Apply filters" }));
+
+    await waitFor(() =>
+      expect(apiMocks.getEvents).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          ip: "198.51.100.4",
+          username: "root",
+          event_type: "failed_password",
+        }),
+      ),
+    );
+  });
+
+  it("runs detections, reports counts, and refreshes dashboard data", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("42");
+    await user.click(screen.getByRole("button", { name: "Run detections" }));
+
+    expect(
+      await screen.findByText(
+        "Detection run complete: 4 detected, 2 new alerts stored.",
+      ),
+    ).toBeInTheDocument();
+    expect(apiMocks.runDetections).toHaveBeenCalledOnce();
+    await waitFor(() => expect(apiMocks.getStats).toHaveBeenCalledTimes(2));
+  });
+});

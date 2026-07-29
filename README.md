@@ -8,7 +8,7 @@ The goal of this project is to combine cybersecurity, software engineering, arti
 
 This project is designed to strengthen skills in Linux, Python, SQL, backend development, and defensive cybersecurity while exploring how AI can improve security analysis.
 
-## Features (Planned)
+## Features
 
 * Parse Linux authentication and system log files
 * Store structured security events in a SQL database
@@ -16,8 +16,7 @@ This project is designed to strengthen skills in Linux, Python, SQL, backend dev
 * Generate AI-assisted threat summaries
 * Provide a REST API for querying logs and alerts
 * Build a command-line interface for security investigations
-* Expand to a web dashboard in future versions
-* Docker support for simplified deployment
+* Investigate activity through a React web dashboard
 
 ## Technologies
 
@@ -26,10 +25,13 @@ This project is designed to strengthen skills in Linux, Python, SQL, backend dev
 * Python
 * SQL
 * Bash
+* TypeScript
 
 ### Frameworks & Libraries
 
 * Flask
+* React
+* Vite
 * SQLite (PostgreSQL planned)
 * Pandas
 * Requests
@@ -51,7 +53,8 @@ This project is designed to strengthen skills in Linux, Python, SQL, backend dev
 
 * Git
 * GitHub
-* Docker (planned)
+* Vitest
+* React Testing Library
 
 ## Project Structure
 
@@ -363,6 +366,86 @@ alert/provider/model summary already exists. AI summary requests return HTTP 400
 when configuration is missing. The LLM only explains an existing alert and
 cannot create alerts, change their severity, or run detections.
 
+## Milestone 9: React investigation dashboard
+
+The `frontend/` application is a dark, responsive SOC-style interface for the
+existing Flask API. It keeps all HTTP calls in a typed service and does not
+duplicate detection, database, or summary logic in the browser.
+
+Dashboard capabilities include:
+
+* event, alert, severity, authentication, and source-IP statistics;
+* recent alert and rule-distribution views without a charting dependency;
+* searchable and filterable alert and event tables;
+* keyboard-accessible alert details with existing summary evidence;
+* local rule-based and optional AI summary generation;
+* detection execution with inserted/detected counts and automatic data refresh;
+* connection, loading, empty, validation, success, and safe API error states.
+
+### Frontend installation and configuration
+
+Node.js 22 or newer is recommended. Install the frontend independently from the
+Python backend:
+
+```powershell
+cd frontend
+npm install
+Copy-Item .env.example .env
+```
+
+`frontend/.env` contains only browser-visible Vite configuration:
+
+```dotenv
+VITE_API_BASE_URL=http://127.0.0.1:5000
+```
+
+Do not place `AI_API_KEY` or other secrets in a `VITE_` variable. Vite embeds
+those variables in browser assets. AI credentials stay in the Flask process,
+where the existing summary endpoint uses them.
+
+### Run the backend and frontend together
+
+Terminal 1, from the repository root:
+
+```powershell
+python -m pip install -r requirements.txt
+$env:FRONTEND_ORIGIN = "http://localhost:5173"
+python src/api.py
+```
+
+Terminal 2:
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+Open the local URL printed by Vite, normally `http://localhost:5173`. The exact
+origin must match `FRONTEND_ORIGIN`; the API intentionally does not allow every
+cross-origin caller by default.
+
+### Tests and production build check
+
+Backend tests:
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+Frontend tests and build:
+
+```powershell
+cd frontend
+npm test -- --run
+npm run build
+```
+
+Frontend tests mock every API request and do not require Flask, network access,
+or AI credentials. The Vite build is a verification artifact only; this
+milestone does not add production deployment configuration.
+
 ## Status
 
-🚧 Currently under development.
+Milestone 9 is implemented locally on the `codex/milestone-9-react-dashboard`
+branch.
