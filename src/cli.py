@@ -19,13 +19,16 @@ from ai_summary import (
     load_ai_config,
 )
 from database import (
+    AlertEnrichment,
     AlertSummary,
     DEFAULT_DATABASE_PATH,
     StoredAlert,
     StoredAuthEvent,
+    create_alert_enrichments_table,
     create_alert_summaries_table,
     create_alerts_table,
     create_auth_events_table,
+    create_knowledge_tables,
     get_alert_by_id,
     get_alert_summary,
     get_alerts,
@@ -41,6 +44,9 @@ from database import (
     open_database,
 )
 from detector import run_all_detections
+from enrichment import KnowledgeUnavailableError, generate_alert_enrichment
+from knowledge_ingest import ingest_knowledge_directory
+from retriever import search_knowledge
 
 
 EVENT_TYPE_ALIASES = {
@@ -50,6 +56,17 @@ EVENT_TYPE_ALIASES = {
 ALERT_TYPE_ALIASES = {
     "brute_force": "ssh_brute_force",
 }
+
+
+def _knowledge_limit(value: str) -> int:
+    """Validate the small result limit accepted by knowledge search."""
+    try:
+        limit = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("limit must be an integer") from error
+    if not 1 <= limit <= 20:
+        raise argparse.ArgumentTypeError("limit must be between 1 and 20")
+    return limit
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -109,6 +126,38 @@ def build_parser() -> argparse.ArgumentParser:
         "--local",
         action="store_true",
         help="Use the deterministic rule-based summary without an API key.",
+    )
+
+    knowledge_parser = subparsers.add_parser(
+        "knowledge", help="Ingest or search the local security knowledge base."
+    )
+    knowledge_commands = knowledge_parser.add_subparsers(
+        dest="knowledge_command", required=True
+    )
+    knowledge_commands.add_parser(
+        "ingest", help="Import bundled JSON, Markdown, and text sources."
+    )
+    knowledge_search = knowledge_commands.add_parser(
+        "search", help="Search locally indexed source excerpts."
+    )
+    knowledge_search.add_argument("--query", required=True, help="Search terms.")
+    knowledge_search.add_argument(
+        "--limit", type=_knowledge_limit, default=5, help="Results to show (1-20)."
+    )
+
+    enrich_parser = subparsers.add_parser(
+        "enrich", help="Ground one existing alert with retrieved local sources."
+    )
+    enrich_parser.add_argument("--alert-id", type=int, required=True)
+    enrichment_method = enrich_parser.add_mutually_exclusive_group(required=True)
+    enrichment_method.add_argument(
+        "--local", action="store_true", help="Use deterministic local enrichment."
+    )
+    enrichment_method.add_argument(
+        "--ai",
+        dest="use_ai",
+        action="store_true",
+        help="Ask the configured AI to explain only the retrieved evidence.",
     )
     return parser
 
@@ -378,6 +427,95 @@ def _summarize(arguments: argparse.Namespace, database_path: str | Path) -> bool
         return True
 
 
+def _run_knowledge(arguments: argparse.Namespace, database_path: str | Path) -> None:
+    """Ingest or search the local knowledge base."""
+    with closing(open_database(database_path)) as connection:
+        create_knowledge_tables(connection)
+        if arguments.knowledge_command == "ingest":
+            stats = ingest_knowledge_directory(connection)
+            print(
+                "Knowledge ingestion complete: "
+                f"{stats['inserted']} inserted, {stats['updated']} updated, "
+                f"{stats['skipped']} unchanged; {stats['chunks']} chunks written."
+            )
+            return
+        results = search_knowledge(connection, arguments.query, arguments.limit)
+    if not results:
+        print("No local knowledge matched that query.")
+        return
+    rows = [
+        (
+            result["external_id"],
+            result["title"],
+            result["organization"],
+            f"{result['retrieval_score']:.6f}",
+            result["content"],
+        )
+        for result in results
+    ]
+    print(
+        format_table(
+            ["Source ID", "Title", "Organization", "Score", "Excerpt"],
+            rows,
+        )
+    )
+
+
+def _print_enrichment(enrichment: AlertEnrichment, existing: bool) -> None:
+    """Display structured enrichment sections and transparent source evidence."""
+    state = "Existing" if existing else "Created"
+    print(
+        f"{state} {enrichment['method']} enrichment for alert "
+        f"{enrichment['alert_id']} "
+        f"({enrichment['provider']}/{enrichment['model']})"
+    )
+    print(f"\nObserved facts\n{enrichment['observed_facts']}")
+    print(f"\nExplanation\n{enrichment['explanation']}")
+    print("\nRelated MITRE ATT&CK techniques")
+    if enrichment["mitre_techniques"]:
+        for technique in enrichment["mitre_techniques"]:
+            print(
+                f"- {technique['technique_id']} {technique['name']}: "
+                f"{technique['rationale']}"
+            )
+    else:
+        print("- No predefined related technique.")
+    print("\nInvestigation steps")
+    for step in enrichment["investigation_steps"]:
+        print(f"- {step}")
+    print("\nResponse guidance")
+    for step in enrichment["response_steps"]:
+        print(f"- {step}")
+    print("\nRetrieved sources")
+    for index, citation in enumerate(enrichment["citations"], start=1):
+        print(
+            f"[S{index}] {citation['title']} — {citation['organization']} "
+            f"({citation['external_id']}, score {citation['retrieval_score']:.6f})"
+        )
+        print(f"  {citation['source_url'] or 'Local source (no URL)'}")
+        print(f"  {citation['content']}")
+
+
+def _enrich(arguments: argparse.Namespace, database_path: str | Path) -> bool:
+    """Generate a local or AI-assisted enrichment for one stored alert."""
+    if arguments.alert_id <= 0:
+        print("Alert ID must be a positive integer.", file=sys.stderr)
+        return False
+    with closing(open_database(database_path)) as connection:
+        create_alerts_table(connection)
+        create_knowledge_tables(connection)
+        create_alert_enrichments_table(connection)
+        alert = get_alert_by_id(connection, arguments.alert_id)
+        if alert is None:
+            print(f"Alert ID {arguments.alert_id} was not found.", file=sys.stderr)
+            return False
+        enrichment, created = generate_alert_enrichment(
+            connection, alert, use_ai=arguments.use_ai
+        )
+    _print_enrichment(enrichment, existing=not created)
+    return True
+
+
 def main(
     argv: Sequence[str] | None = None,
     database_path: str | Path = DEFAULT_DATABASE_PATH,
@@ -392,10 +530,19 @@ def main(
             return 0 if _show_alerts(arguments, database_path) else 1
         elif arguments.command == "detect":
             _run_detections(database_path)
-        else:
+        elif arguments.command == "summarize":
             return 0 if _summarize(arguments, database_path) else 1
+        elif arguments.command == "knowledge":
+            _run_knowledge(arguments, database_path)
+        else:
+            return 0 if _enrich(arguments, database_path) else 1
         return 0
-    except (AIConfigurationError, AIProviderError) as error:
+    except (
+        AIConfigurationError,
+        AIProviderError,
+        KnowledgeUnavailableError,
+        ValueError,
+    ) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
 

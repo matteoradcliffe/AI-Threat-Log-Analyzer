@@ -1,0 +1,12 @@
+{
+  "title": "Valid Accounts",
+  "organization": "MITRE ATT&CK",
+  "source_url": "https://attack.mitre.org/techniques/T1078/",
+  "external_id": "T1078",
+  "imported_at": "2026-07-29",
+  "license_info": "© The MITRE Corporation. ATT&CK is a registered trademark of The MITRE Corporation. This local document is a concise paraphrase with source attribution.",
+  "content": [
+    "Valid Accounts (T1078) describes the use of legitimate credentials to access systems or services. A successful SSH login after repeated failures can be relevant to this technique, but it can also result from an authorized user correcting a password.",
+    "Analysts should validate the account owner, source, device, access time, authentication method, and subsequent commands or sessions. Correlate with identity and endpoint telemetry before concluding that credentials were stolen or that an intrusion succeeded."
+  ]
+}

@@ -1,5 +1,6 @@
 import type {
   Alert,
+  AlertEnrichment,
   AlertFilters,
   AlertSummary,
   ApiError,
@@ -140,5 +141,22 @@ export function generateSummary(
           body: JSON.stringify({ use_ai: true })
         }
       : {})
+  });
+}
+
+export function getAlertEnrichment(
+  alertId: number
+): Promise<AlertEnrichment | null> {
+  return requestData(`/api/alerts/${alertId}/enrichment`);
+}
+
+export function generateEnrichment(
+  alertId: number,
+  useAi = false
+): Promise<AlertEnrichment> {
+  return requestData(`/api/alerts/${alertId}/enrich`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ use_ai: useAi })
   });
 }

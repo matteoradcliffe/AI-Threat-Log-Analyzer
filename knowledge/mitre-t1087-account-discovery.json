@@ -1,0 +1,12 @@
+{
+  "title": "Account Discovery",
+  "organization": "MITRE ATT&CK",
+  "source_url": "https://attack.mitre.org/techniques/T1087/",
+  "external_id": "T1087",
+  "imported_at": "2026-07-29",
+  "license_info": "© The MITRE Corporation. ATT&CK is a registered trademark of The MITRE Corporation. This local document is a concise paraphrase with source attribution.",
+  "content": [
+    "Account Discovery (T1087) concerns attempts to identify accounts. SSH attempts using multiple invalid usernames may resemble account enumeration, although ATT&CK Account Discovery commonly describes discovery after access and the log pattern does not prove that an adversary learned which accounts exist.",
+    "Review the attempted names, source history, exposed SSH configuration, and related reconnaissance. Distinguish malformed automation and approved testing from deliberate enumeration, and avoid treating invalid-user messages as evidence of successful access."
+  ]
+}

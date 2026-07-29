@@ -204,6 +204,64 @@ class CliTests(unittest.TestCase):
         second_output = self.run_cli(["summarize", "--all", "--local"])
         self.assertIn("No alerts need a summary", second_output)
 
+    def test_cli_knowledge_ingest_and_search_display_sources(self) -> None:
+        ingestion = self.run_cli(["knowledge", "ingest"])
+        self.assertIn("6 inserted", ingestion)
+        duplicate = self.run_cli(["knowledge", "ingest"])
+        self.assertIn("6 unchanged", duplicate)
+        results = self.run_cli(
+            [
+                "knowledge",
+                "search",
+                "--query",
+                "SSH password spraying",
+                "--limit",
+                "2",
+            ]
+        )
+        self.assertIn("T1110.003", results)
+        self.assertIn("MITRE ATT&CK", results)
+        self.assertIn("Score", results)
+
+    def test_cli_local_enrichment_requires_knowledge_and_displays_sources(self) -> None:
+        errors = io.StringIO()
+        with redirect_stderr(errors):
+            exit_code = cli_main(
+                ["enrich", "--alert-id", "1", "--local"],
+                database_path=self.database_path,
+            )
+        self.assertEqual(exit_code, 1)
+        self.assertIn("Ingest the knowledge base", errors.getvalue())
+
+        self.run_cli(["knowledge", "ingest"])
+        output = self.run_cli(["enrich", "--alert-id", "1", "--local"])
+        self.assertIn("Created local enrichment for alert 1", output)
+        self.assertIn("Observed facts", output)
+        self.assertIn("Related MITRE ATT&CK techniques", output)
+        self.assertIn("Investigation steps", output)
+        self.assertIn("Retrieved sources", output)
+        self.assertIn("https://attack.mitre.org", output)
+
+    def test_cli_enrichment_handles_missing_alert_and_ai_configuration(self) -> None:
+        self.run_cli(["knowledge", "ingest"])
+        missing_alert_errors = io.StringIO()
+        with redirect_stderr(missing_alert_errors):
+            missing_alert_code = cli_main(
+                ["enrich", "--alert-id", "999", "--local"],
+                database_path=self.database_path,
+            )
+        self.assertEqual(missing_alert_code, 1)
+        self.assertIn("was not found", missing_alert_errors.getvalue())
+
+        ai_errors = io.StringIO()
+        with patch.dict("os.environ", {}, clear=True), redirect_stderr(ai_errors):
+            ai_code = cli_main(
+                ["enrich", "--alert-id", "1", "--ai"],
+                database_path=self.database_path,
+            )
+        self.assertEqual(ai_code, 1)
+        self.assertIn("Missing AI configuration", ai_errors.getvalue())
+
     def test_cli_ai_summary_reports_missing_configuration(self) -> None:
         errors = io.StringIO()
         with patch.dict("os.environ", {}, clear=True), redirect_stderr(errors):

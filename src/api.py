@@ -24,12 +24,16 @@ from ai_summary import (
 )
 from database import (
     DEFAULT_DATABASE_PATH,
+    AlertEnrichment,
     AlertSummary,
     StoredAlert,
+    create_alert_enrichments_table,
     create_alert_summaries_table,
     create_alerts_table,
     create_auth_events_table,
+    create_knowledge_tables,
     get_alert_by_id,
+    get_alert_enrichment,
     get_alert_summary,
     get_alerts_filtered,
     get_dashboard_stats,
@@ -40,6 +44,9 @@ from database import (
     open_database,
 )
 from detector import run_all_detections
+from enrichment import KnowledgeUnavailableError, generate_alert_enrichment
+from knowledge_ingest import KnowledgeIngestError, ingest_knowledge_directory
+from retriever import search_knowledge
 
 
 EVENT_TYPE_ALIASES = {
@@ -79,6 +86,8 @@ def _initialize_database(database_path: str | Path) -> None:
         create_auth_events_table(connection)
         create_alerts_table(connection)
         create_alert_summaries_table(connection)
+        create_knowledge_tables(connection)
+        create_alert_enrichments_table(connection)
 
 
 def _validate_allowed_query_parameters(allowed: set[str]) -> None:
@@ -203,16 +212,34 @@ def _parse_summary_body() -> bool:
     return use_ai
 
 
+def _validate_empty_json_body() -> None:
+    """Allow no body or an empty JSON object while rejecting path-like options."""
+    if not request.data:
+        return
+    if not request.is_json:
+        raise RequestValidationError("Request body must use application/json")
+    try:
+        body = request.get_json(silent=False)
+    except BadRequest as error:
+        raise RequestValidationError("Request body contains invalid JSON") from error
+    if body != {}:
+        raise RequestValidationError(
+            "Knowledge ingestion does not accept request options or filesystem paths"
+        )
+
+
 def _summary_response_data(summary: AlertSummary, created: bool) -> dict[str, object]:
     """Add creation state without changing the stored summary record."""
     return {**summary, "created": created}
 
 
 def _alert_with_summary(
-    alert: StoredAlert, summary: AlertSummary | None
+    alert: StoredAlert,
+    summary: AlertSummary | None,
+    enrichment: AlertEnrichment | None = None,
 ) -> dict[str, Any]:
-    """Build one alert-detail response with its latest stored summary."""
-    return {**alert, "summary": summary}
+    """Build one alert-detail response with stored analyst context."""
+    return {**alert, "summary": summary, "enrichment": enrichment}
 
 
 def _configure_cors(app: Flask) -> None:
@@ -324,7 +351,8 @@ def create_app(database_path: str | Path | None = None) -> Flask:
             if alert is None:
                 return _error("Alert not found", 404)
             summary = get_alert_summary(connection, identifier)
-        return _success(_alert_with_summary(alert, summary))
+            enrichment = get_alert_enrichment(connection, identifier)
+        return _success(_alert_with_summary(alert, summary, enrichment))
 
     @app.post("/api/detections/run")
     def run_detections() -> tuple[Response, int]:
@@ -401,6 +429,67 @@ def create_app(database_path: str | Path | None = None) -> Flask:
                 raise RuntimeError("Summary storage failed")
         status = 201 if inserted else 200
         return _success(_summary_response_data(summary, created=inserted), status)
+
+    @app.get("/api/knowledge/search")
+    def search_local_knowledge() -> tuple[Response, int]:
+        _validate_allowed_query_parameters({"q", "top_k"})
+        query = _optional_text("q")
+        if query is None:
+            raise RequestValidationError("q is required")
+        top_k_value = _optional_text("top_k")
+        if top_k_value is None:
+            top_k = 5
+        else:
+            try:
+                top_k = int(top_k_value)
+            except ValueError as error:
+                raise RequestValidationError("top_k must be an integer") from error
+            if not 1 <= top_k <= 20:
+                raise RequestValidationError("top_k must be between 1 and 20")
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            results = search_knowledge(connection, query, top_k)
+        return _success(results)
+
+    @app.post("/api/knowledge/ingest")
+    def ingest_local_knowledge() -> tuple[Response, int]:
+        _validate_empty_json_body()
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            try:
+                stats = ingest_knowledge_directory(connection)
+            except KnowledgeIngestError as error:
+                return _error(str(error), 400)
+        return _success(stats, 201 if stats["inserted"] or stats["updated"] else 200)
+
+    @app.get("/api/alerts/<alert_id>/enrichment")
+    def get_enrichment(alert_id: str) -> tuple[Response, int]:
+        identifier = _validate_positive_id(alert_id, "alert_id")
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            alert = get_alert_by_id(connection, identifier)
+            if alert is None:
+                return _error("Alert not found", 404)
+            enrichment = get_alert_enrichment(connection, identifier)
+        return _success(enrichment)
+
+    @app.post("/api/alerts/<alert_id>/enrich")
+    def enrich_alert(alert_id: str) -> tuple[Response, int]:
+        identifier = _validate_positive_id(alert_id, "alert_id")
+        use_ai = _parse_summary_body()
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            alert = get_alert_by_id(connection, identifier)
+            if alert is None:
+                return _error("Alert not found", 404)
+            try:
+                enrichment, created = generate_alert_enrichment(
+                    connection, alert, use_ai=use_ai
+                )
+            except AIConfigurationError as error:
+                return _error(str(error), 400)
+            except KnowledgeUnavailableError as error:
+                return _error(str(error), 400)
+            except AIProviderError:
+                return _error("AI enrichment provider failed", 500)
+        status = 201 if created else 200
+        return _success({**enrichment, "created": created}, status)
 
     @app.get("/api/stats")
     def stats() -> tuple[Response, int]:

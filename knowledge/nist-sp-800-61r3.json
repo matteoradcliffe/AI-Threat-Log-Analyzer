@@ -1,0 +1,12 @@
+{
+  "title": "Incident Response Recommendations and Considerations for Cybersecurity Risk Management",
+  "organization": "NIST",
+  "source_url": "https://csrc.nist.gov/pubs/sp/800/61/r3/final",
+  "external_id": "SP-800-61r3",
+  "imported_at": "2026-07-29",
+  "license_info": "NIST publication. This local document is a concise paraphrase with source attribution.",
+  "content": [
+    "NIST SP 800-61 Revision 3 integrates incident response into cybersecurity risk management. Preparation and continuous improvement support efficient detection, response, and recovery while reducing incident impact.",
+    "Investigation should collect and preserve evidence, analyze the event in context, document decisions, coordinate response roles, and use lessons learned to improve controls. A detection signal should be validated and scoped before disruptive containment or recovery actions are taken."
+  ]
+}

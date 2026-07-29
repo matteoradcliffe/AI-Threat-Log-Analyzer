@@ -1,0 +1,12 @@
+{
+  "title": "Federal Government Cybersecurity Incident and Vulnerability Response Playbooks",
+  "organization": "CISA",
+  "source_url": "https://www.cisa.gov/sites/default/files/2024-08/Federal_Government_Cybersecurity_Incident_and_Vulnerability_Response_Playbooks_508C.pdf",
+  "external_id": "CISA-IR-PLAYBOOK",
+  "imported_at": "2026-07-29",
+  "license_info": "United States government source. This local document is a concise paraphrase with source attribution.",
+  "content": [
+    "CISA organizes incident response around preparation; detection and analysis; containment; eradication and recovery; and post-incident activity. Response decisions should be based on validated evidence, documented scope, impact, and organizational procedures.",
+    "For suspicious authentication activity, preserve relevant logs, establish a timeline, identify affected accounts and systems, correlate identity and endpoint evidence, and determine whether activity is authorized. If compromise is confirmed, coordinate containment such as credential resets or access restrictions through approved incident response processes rather than acting on a single alert alone."
+  ]
+}

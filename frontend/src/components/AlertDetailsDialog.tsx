@@ -7,15 +7,30 @@ interface AlertDetailsDialogProps {
   alert: Alert;
   onClose: () => void;
   onGenerateSummary: (alert: Alert, useAi: boolean) => Promise<Alert>;
+  onGenerateEnrichment: (alert: Alert, useAi: boolean) => Promise<Alert>;
+}
+
+function safeSourceUrl(value: string): string | null {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" || parsed.protocol === "http:"
+      ? parsed.toString()
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 export function AlertDetailsDialog({
   alert: initialAlert,
   onClose,
-  onGenerateSummary
+  onGenerateSummary,
+  onGenerateEnrichment
 }: AlertDetailsDialogProps) {
   const [alert, setAlert] = useState(initialAlert);
-  const [busyAction, setBusyAction] = useState<"local" | "ai" | null>(null);
+  const [busyAction, setBusyAction] = useState<
+    "summary-local" | "summary-ai" | "enrichment-local" | "enrichment-ai" | null
+  >(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
 
@@ -29,13 +44,27 @@ export function AlertDetailsDialog({
   }, [onClose]);
 
   async function generate(useAi: boolean) {
-    setBusyAction(useAi ? "ai" : "local");
+    setBusyAction(useAi ? "summary-ai" : "summary-local");
     setActionError(null);
     try {
       setAlert(await onGenerateSummary(alert, useAi));
     } catch (error) {
       setActionError(
         error instanceof Error ? error.message : "Summary generation failed."
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function enrich(useAi: boolean) {
+    setBusyAction(useAi ? "enrichment-ai" : "enrichment-local");
+    setActionError(null);
+    try {
+      setAlert(await onGenerateEnrichment(alert, useAi));
+    } catch (error) {
+      setActionError(
+        error instanceof Error ? error.message : "Alert enrichment failed."
       );
     } finally {
       setBusyAction(null);
@@ -154,7 +183,7 @@ export function AlertDetailsDialog({
                 disabled={busyAction !== null}
                 onClick={() => generate(false)}
               >
-                {busyAction === "local"
+                {busyAction === "summary-local"
                   ? "Generating local summary…"
                   : "Generate local summary"}
               </button>
@@ -164,9 +193,133 @@ export function AlertDetailsDialog({
                 disabled={busyAction !== null}
                 onClick={() => generate(true)}
               >
-                {busyAction === "ai"
+                {busyAction === "summary-ai"
                   ? "Contacting AI provider…"
                   : "Generate AI summary"}
+              </button>
+            </div>
+          </div>
+
+          <div className="summary-panel enrichment-panel">
+            <div className="section-heading compact">
+              <div>
+                <span className="page-eyebrow">Retrieved analyst guidance</span>
+                <h3>Evidence-backed enrichment</h3>
+              </div>
+              {alert.enrichment && (
+                <span className="summary-source">
+                  {alert.enrichment.method === "ai" ? "AI-assisted" : "Local"} ·{" "}
+                  {alert.enrichment.provider}/{alert.enrichment.model}
+                </span>
+              )}
+            </div>
+
+            {alert.enrichment ? (
+              <div className="enrichment-content">
+                <section>
+                  <h4>Observed evidence</h4>
+                  <p>{alert.enrichment.observed_facts}</p>
+                </section>
+                <section>
+                  <h4>Possible interpretation</h4>
+                  <p>{alert.enrichment.explanation}</p>
+                </section>
+                <section>
+                  <h4>Related MITRE ATT&amp;CK techniques</h4>
+                  {alert.enrichment.mitre_techniques.length ? (
+                    <ul>
+                      {alert.enrichment.mitre_techniques.map((technique) => {
+                        const url = safeSourceUrl(technique.source_url);
+                        return (
+                          <li key={technique.technique_id}>
+                            <strong>
+                              {url ? (
+                                <a href={url} target="_blank" rel="noreferrer">
+                                  {technique.technique_id} {technique.name}
+                                </a>
+                              ) : (
+                                `${technique.technique_id} ${technique.name}`
+                              )}
+                            </strong>
+                            <span>{technique.rationale}</span>
+                            <small>Related behavior; not a proven classification.</small>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <p>No predefined related technique is available.</p>
+                  )}
+                </section>
+                <section>
+                  <h4>Investigation checklist</h4>
+                  <ul>
+                    {alert.enrichment.investigation_steps.map((step) => (
+                      <li key={step}>{step}</li>
+                    ))}
+                  </ul>
+                </section>
+                <section>
+                  <h4>Response guidance</h4>
+                  <ul>
+                    {alert.enrichment.response_steps.map((step) => (
+                      <li key={step}>{step}</li>
+                    ))}
+                  </ul>
+                </section>
+                <section className="source-list">
+                  <h4>Retrieved sources</h4>
+                  {alert.enrichment.citations.map((citation, index) => {
+                    const url = safeSourceUrl(citation.source_url);
+                    return (
+                      <details key={`${citation.id}-${index}`}>
+                        <summary>
+                          [S{index + 1}] {citation.title} · {citation.organization}
+                        </summary>
+                        <p>{citation.content}</p>
+                        <div className="source-meta">
+                          <span>Score {citation.retrieval_score.toFixed(6)}</span>
+                          <span>{citation.external_id}</span>
+                          <span>Imported {citation.imported_at}</span>
+                          <span>{citation.license_info}</span>
+                          {url && (
+                            <a href={url} target="_blank" rel="noreferrer">
+                              Open official source
+                            </a>
+                          )}
+                        </div>
+                      </details>
+                    );
+                  })}
+                </section>
+              </div>
+            ) : (
+              <p className="summary-empty">
+                No enrichment has been generated. Import the local knowledge base,
+                then choose a method below.
+              </p>
+            )}
+
+            <div className="summary-actions">
+              <button
+                className="secondary-button"
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => enrich(false)}
+              >
+                {busyAction === "enrichment-local"
+                  ? "Retrieving local guidance..."
+                  : "Generate local enrichment"}
+              </button>
+              <button
+                className="primary-button ai-button"
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => enrich(true)}
+              >
+                {busyAction === "enrichment-ai"
+                  ? "Contacting AI provider..."
+                  : "Generate AI enrichment"}
               </button>
             </div>
           </div>

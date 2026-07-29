@@ -1,0 +1,12 @@
+{
+  "title": "Brute Force",
+  "organization": "MITRE ATT&CK",
+  "source_url": "https://attack.mitre.org/techniques/T1110/",
+  "external_id": "T1110",
+  "imported_at": "2026-07-29",
+  "license_info": "© The MITRE Corporation. ATT&CK is a registered trademark of The MITRE Corporation. This local document is a concise paraphrase with source attribution.",
+  "content": [
+    "Brute Force (T1110) describes repeated attempts to gain access by guessing or cracking authentication material such as passwords. Repeated SSH authentication failures from one source can be consistent with this behavior, but failures alone do not prove that an account was compromised.",
+    "Investigation should preserve authentication evidence, confirm the targeted accounts and time window, compare the source with expected administrative activity, and look for a later successful login or other post-authentication activity. Validate whether rate limiting, multi-factor authentication, and password controls operated as expected."
+  ]
+}

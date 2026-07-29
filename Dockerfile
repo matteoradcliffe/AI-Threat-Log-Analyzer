@@ -14,6 +14,7 @@ COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt
 
 COPY src ./src
+COPY knowledge ./knowledge
 COPY data/sample_auth.log ./data/sample_auth.log
 
 RUN mkdir -p /app/data \

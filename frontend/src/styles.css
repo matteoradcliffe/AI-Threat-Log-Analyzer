@@ -812,6 +812,86 @@ td {
   font-size: 0.8rem;
 }
 
+.enrichment-panel {
+  gap: 18px;
+}
+
+.enrichment-content {
+  display: grid;
+  gap: 18px;
+}
+
+.enrichment-content section {
+  display: grid;
+  gap: 7px;
+}
+
+.enrichment-content h4 {
+  margin: 0;
+  color: #e7edf8;
+  font-size: 0.8rem;
+}
+
+.enrichment-content p,
+.enrichment-content li {
+  color: #b4bed0;
+  font-size: 0.8rem;
+  line-height: 1.58;
+}
+
+.enrichment-content p,
+.enrichment-content ul {
+  margin: 0;
+}
+
+.enrichment-content ul {
+  display: grid;
+  gap: 7px;
+  padding-left: 19px;
+}
+
+.enrichment-content li strong,
+.enrichment-content li span,
+.enrichment-content li small {
+  display: block;
+}
+
+.enrichment-content li small {
+  margin-top: 3px;
+  color: var(--muted);
+}
+
+.enrichment-content a {
+  color: var(--cyan);
+}
+
+.source-list details {
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: rgba(4, 9, 16, 0.34);
+}
+
+.source-list summary {
+  padding: 10px 12px;
+  color: #dce5f4;
+  cursor: pointer;
+  font-size: 0.76rem;
+}
+
+.source-list details p {
+  padding: 0 12px 10px;
+}
+
+.source-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px 12px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.68rem;
+}
+
 .notification {
   position: fixed;
   right: 24px;

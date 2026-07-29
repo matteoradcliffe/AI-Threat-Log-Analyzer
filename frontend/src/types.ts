@@ -31,6 +31,46 @@ export interface AlertSummary {
   created?: boolean;
 }
 
+export interface MitreTechnique {
+  technique_id: string;
+  name: string;
+  source_url: string;
+  rationale: string;
+  relationship: "related";
+  supporting_source?: string;
+  supporting_source_label?: string;
+}
+
+export interface KnowledgeCitation {
+  id: number;
+  document_id: number;
+  chunk_index: number;
+  content: string;
+  title: string;
+  organization: string;
+  source_url: string;
+  external_id: string;
+  license_info: string;
+  imported_at: string;
+  retrieval_score: number;
+}
+
+export interface AlertEnrichment {
+  id: number;
+  alert_id: number;
+  method: "local" | "ai";
+  provider: string;
+  model: string;
+  observed_facts: string;
+  explanation: string;
+  mitre_techniques: MitreTechnique[];
+  investigation_steps: string[];
+  response_steps: string[];
+  citations: KnowledgeCitation[];
+  created_at: string;
+  created?: boolean;
+}
+
 export interface Alert {
   id: number;
   alert_type:
@@ -51,6 +91,7 @@ export interface Alert {
   recommendation: string;
   created_at: string;
   summary?: AlertSummary | null;
+  enrichment?: AlertEnrichment | null;
 }
 
 export interface DashboardStats {

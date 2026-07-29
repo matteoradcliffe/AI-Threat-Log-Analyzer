@@ -1,8 +1,9 @@
-"""SQLite storage helpers for parsed authentication events."""
+"""SQLite storage helpers for events, alerts, summaries, and local knowledge."""
 
+import json
 import sqlite3
 from pathlib import Path
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import NotRequired, TypedDict
 
 from parser import AuthEvent
@@ -70,6 +71,56 @@ class DashboardStats(TypedDict):
     alerts_by_type: dict[str, int]
     failed_vs_successful_logins: dict[str, int]
     most_active_source_ips: list[dict[str, int | str]]
+
+
+class KnowledgeDocument(TypedDict):
+    """Metadata for one locally ingested knowledge source."""
+
+    id: int
+    title: str
+    organization: str
+    source_url: str
+    external_id: str
+    license_info: str
+    content_hash: str
+    imported_at: str
+
+
+class KnowledgeChunk(TypedDict):
+    """One searchable excerpt and its source metadata."""
+
+    id: int
+    document_id: int
+    chunk_index: int
+    content: str
+    title: str
+    organization: str
+    source_url: str
+    external_id: str
+    license_info: str
+    imported_at: str
+    retrieval_score: float
+
+
+class EnrichmentCitation(KnowledgeChunk):
+    """A retrieved excerpt frozen with an enrichment."""
+
+
+class AlertEnrichment(TypedDict):
+    """A stored local-RAG or AI-assisted alert enrichment."""
+
+    id: int
+    alert_id: int
+    method: str
+    provider: str
+    model: str
+    observed_facts: str
+    explanation: str
+    mitre_techniques: list[dict[str, str]]
+    investigation_steps: list[str]
+    response_steps: list[str]
+    created_at: str
+    citations: list[EnrichmentCitation]
 
 
 _EVENT_SELECT = """
@@ -244,6 +295,102 @@ def create_alert_summaries_table(connection: sqlite3.Connection) -> None:
             FOREIGN KEY (alert_id) REFERENCES alerts(id) ON DELETE CASCADE,
             UNIQUE (alert_id, provider, model)
         )
+        """
+    )
+    connection.commit()
+
+
+def create_knowledge_tables(connection: sqlite3.Connection) -> None:
+    """Create deduplicated source, chunk, and FTS5 knowledge storage."""
+    connection.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS knowledge_documents (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            organization TEXT NOT NULL,
+            source_url TEXT NOT NULL,
+            external_id TEXT NOT NULL,
+            license_info TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            imported_at TEXT NOT NULL,
+            UNIQUE (organization, external_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS knowledge_chunks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            document_id INTEGER NOT NULL
+                REFERENCES knowledge_documents(id) ON DELETE CASCADE,
+            chunk_index INTEGER NOT NULL,
+            content TEXT NOT NULL,
+            searchable_content TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            UNIQUE (document_id, chunk_index),
+            UNIQUE (document_id, content_hash)
+        );
+
+        CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_chunks_fts USING fts5(
+            searchable_content,
+            content='knowledge_chunks',
+            content_rowid='id'
+        );
+
+        CREATE TRIGGER IF NOT EXISTS knowledge_chunks_ai
+        AFTER INSERT ON knowledge_chunks BEGIN
+            INSERT INTO knowledge_chunks_fts(rowid, searchable_content)
+            VALUES (new.id, new.searchable_content);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS knowledge_chunks_ad
+        AFTER DELETE ON knowledge_chunks BEGIN
+            INSERT INTO knowledge_chunks_fts(
+                knowledge_chunks_fts, rowid, searchable_content
+            ) VALUES ('delete', old.id, old.searchable_content);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS knowledge_chunks_au
+        AFTER UPDATE ON knowledge_chunks BEGIN
+            INSERT INTO knowledge_chunks_fts(
+                knowledge_chunks_fts, rowid, searchable_content
+            ) VALUES ('delete', old.id, old.searchable_content);
+            INSERT INTO knowledge_chunks_fts(rowid, searchable_content)
+            VALUES (new.id, new.searchable_content);
+        END;
+        """
+    )
+    connection.execute(
+        "INSERT INTO knowledge_chunks_fts(knowledge_chunks_fts) VALUES ('rebuild')"
+    )
+    connection.commit()
+
+
+def create_alert_enrichments_table(connection: sqlite3.Connection) -> None:
+    """Create immutable enrichment records and their exact source citations."""
+    connection.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS alert_enrichments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            alert_id INTEGER NOT NULL REFERENCES alerts(id) ON DELETE CASCADE,
+            method TEXT NOT NULL CHECK (method IN ('local', 'ai')),
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL,
+            observed_facts TEXT NOT NULL,
+            explanation TEXT NOT NULL,
+            mitre_techniques TEXT NOT NULL,
+            investigation_steps TEXT NOT NULL,
+            response_steps TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (alert_id, method, provider, model)
+        );
+
+        CREATE TABLE IF NOT EXISTS enrichment_citations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            enrichment_id INTEGER NOT NULL
+                REFERENCES alert_enrichments(id) ON DELETE CASCADE,
+            chunk_id INTEGER NOT NULL REFERENCES knowledge_chunks(id),
+            retrieval_score REAL NOT NULL,
+            excerpt TEXT NOT NULL,
+            UNIQUE (enrichment_id, chunk_id)
+        );
         """
     )
     connection.commit()
@@ -753,4 +900,295 @@ def get_dashboard_stats(
             "successful": login_counts.get("accepted_password", 0),
         },
         "most_active_source_ips": active_ips,
+    }
+
+
+def replace_knowledge_document(
+    connection: sqlite3.Connection,
+    document: Mapping[str, str],
+    chunks: Sequence[tuple[str, str, str]],
+) -> tuple[str, int]:
+    """Insert, skip, or replace one source and all of its prepared chunks."""
+    existing = connection.execute(
+        """
+        SELECT id, content_hash
+        FROM knowledge_documents
+        WHERE organization = ? AND external_id = ?
+        """,
+        (document["organization"], document["external_id"]),
+    ).fetchone()
+    if existing is not None and existing[1] == document["content_hash"]:
+        return "skipped", int(existing[0])
+
+    with connection:
+        if existing is None:
+            cursor = connection.execute(
+                """
+                INSERT INTO knowledge_documents (
+                    title, organization, source_url, external_id,
+                    license_info, content_hash, imported_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    document["title"],
+                    document["organization"],
+                    document["source_url"],
+                    document["external_id"],
+                    document["license_info"],
+                    document["content_hash"],
+                    document["imported_at"],
+                ),
+            )
+            document_id = int(cursor.lastrowid)
+            status = "inserted"
+        else:
+            document_id = int(existing[0])
+            connection.execute(
+                "DELETE FROM knowledge_chunks WHERE document_id = ?",
+                (document_id,),
+            )
+            connection.execute(
+                """
+                UPDATE knowledge_documents
+                SET title = ?, source_url = ?, license_info = ?,
+                    content_hash = ?, imported_at = ?
+                WHERE id = ?
+                """,
+                (
+                    document["title"],
+                    document["source_url"],
+                    document["license_info"],
+                    document["content_hash"],
+                    document["imported_at"],
+                    document_id,
+                ),
+            )
+            status = "updated"
+
+        connection.executemany(
+            """
+            INSERT INTO knowledge_chunks (
+                document_id, chunk_index, content, searchable_content, content_hash
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            [
+                (document_id, index, content, searchable, chunk_hash)
+                for index, (content, searchable, chunk_hash) in enumerate(chunks)
+            ],
+        )
+    return status, document_id
+
+
+def get_knowledge_documents(
+    connection: sqlite3.Connection,
+) -> list[KnowledgeDocument]:
+    """Return all ingested source metadata in deterministic order."""
+    rows = connection.execute(
+        """
+        SELECT id, title, organization, source_url, external_id,
+               license_info, content_hash, imported_at
+        FROM knowledge_documents
+        ORDER BY organization, external_id
+        """
+    ).fetchall()
+    return [
+        {
+            "id": row[0],
+            "title": row[1],
+            "organization": row[2],
+            "source_url": row[3],
+            "external_id": row[4],
+            "license_info": row[5],
+            "content_hash": row[6],
+            "imported_at": row[7],
+        }
+        for row in rows
+    ]
+
+
+def get_knowledge_counts(connection: sqlite3.Connection) -> dict[str, int]:
+    """Return document and chunk counts for health and ingestion responses."""
+    return {
+        "documents": int(
+            connection.execute(
+                "SELECT COUNT(*) FROM knowledge_documents"
+            ).fetchone()[0]
+        ),
+        "chunks": int(
+            connection.execute("SELECT COUNT(*) FROM knowledge_chunks").fetchone()[0]
+        ),
+    }
+
+
+def search_knowledge_chunks(
+    connection: sqlite3.Connection,
+    fts_query: str,
+    limit: int,
+) -> list[KnowledgeChunk]:
+    """Search local chunks with parameterized FTS5 ranking."""
+    rows = connection.execute(
+        """
+        SELECT c.id, c.document_id, c.chunk_index, c.content,
+               d.title, d.organization, d.source_url, d.external_id,
+               d.license_info, d.imported_at,
+               bm25(knowledge_chunks_fts) AS rank
+        FROM knowledge_chunks_fts
+        JOIN knowledge_chunks AS c ON c.id = knowledge_chunks_fts.rowid
+        JOIN knowledge_documents AS d ON d.id = c.document_id
+        WHERE knowledge_chunks_fts MATCH ?
+        ORDER BY rank, c.id
+        LIMIT ?
+        """,
+        (fts_query, limit),
+    ).fetchall()
+    return [
+        {
+            "id": int(row[0]),
+            "document_id": int(row[1]),
+            "chunk_index": int(row[2]),
+            "content": str(row[3]),
+            "title": str(row[4]),
+            "organization": str(row[5]),
+            "source_url": str(row[6]),
+            "external_id": str(row[7]),
+            "license_info": str(row[8]),
+            "imported_at": str(row[9]),
+            "retrieval_score": round(max(0.0, -float(row[10])), 6),
+        }
+        for row in rows
+    ]
+
+
+def insert_alert_enrichment(
+    connection: sqlite3.Connection,
+    alert_id: int,
+    method: str,
+    provider: str,
+    model: str,
+    observed_facts: str,
+    explanation: str,
+    techniques: Sequence[Mapping[str, str]],
+    investigation_steps: Sequence[str],
+    response_steps: Sequence[str],
+    citations: Sequence[KnowledgeChunk],
+) -> bool:
+    """Store one enrichment and freeze every cited excerpt and retrieval score."""
+    with connection:
+        cursor = connection.execute(
+            """
+            INSERT OR IGNORE INTO alert_enrichments (
+                alert_id, method, provider, model, observed_facts, explanation,
+                mitre_techniques, investigation_steps, response_steps
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                alert_id,
+                method,
+                provider,
+                model,
+                observed_facts.strip(),
+                explanation.strip(),
+                json.dumps(list(techniques), sort_keys=True),
+                json.dumps(list(investigation_steps)),
+                json.dumps(list(response_steps)),
+            ),
+        )
+        if cursor.rowcount != 1:
+            return False
+        enrichment_id = int(cursor.lastrowid)
+        connection.executemany(
+            """
+            INSERT INTO enrichment_citations (
+                enrichment_id, chunk_id, retrieval_score, excerpt
+            ) VALUES (?, ?, ?, ?)
+            """,
+            [
+                (
+                    enrichment_id,
+                    citation["id"],
+                    citation["retrieval_score"],
+                    citation["content"],
+                )
+                for citation in citations
+            ],
+        )
+    return True
+
+
+def get_alert_enrichment(
+    connection: sqlite3.Connection,
+    alert_id: int,
+    method: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+) -> AlertEnrichment | None:
+    """Return a selected enrichment or the most recently stored one."""
+    supplied = (method, provider, model)
+    if any(value is not None for value in supplied) and not all(
+        value is not None for value in supplied
+    ):
+        raise ValueError("method, provider, and model must be supplied together")
+    parameters: tuple[object, ...]
+    where = "WHERE alert_id = ?"
+    parameters = (alert_id,)
+    if method is not None:
+        where += " AND method = ? AND provider = ? AND model = ?"
+        parameters = (alert_id, method, provider, model)
+    row = connection.execute(
+        f"""
+        SELECT id, alert_id, method, provider, model, observed_facts,
+               explanation, mitre_techniques, investigation_steps,
+               response_steps, created_at
+        FROM alert_enrichments
+        {where}
+        ORDER BY id DESC
+        LIMIT 1
+        """,
+        parameters,
+    ).fetchone()
+    if row is None:
+        return None
+
+    citation_rows = connection.execute(
+        """
+        SELECT c.id, c.document_id, c.chunk_index, ec.excerpt,
+               d.title, d.organization, d.source_url, d.external_id,
+               d.license_info, d.imported_at, ec.retrieval_score
+        FROM enrichment_citations AS ec
+        JOIN knowledge_chunks AS c ON c.id = ec.chunk_id
+        JOIN knowledge_documents AS d ON d.id = c.document_id
+        WHERE ec.enrichment_id = ?
+        ORDER BY ec.retrieval_score DESC, ec.id
+        """,
+        (row[0],),
+    ).fetchall()
+    citations: list[EnrichmentCitation] = [
+        {
+            "id": int(citation[0]),
+            "document_id": int(citation[1]),
+            "chunk_index": int(citation[2]),
+            "content": str(citation[3]),
+            "title": str(citation[4]),
+            "organization": str(citation[5]),
+            "source_url": str(citation[6]),
+            "external_id": str(citation[7]),
+            "license_info": str(citation[8]),
+            "imported_at": str(citation[9]),
+            "retrieval_score": float(citation[10]),
+        }
+        for citation in citation_rows
+    ]
+    return {
+        "id": int(row[0]),
+        "alert_id": int(row[1]),
+        "method": str(row[2]),
+        "provider": str(row[3]),
+        "model": str(row[4]),
+        "observed_facts": str(row[5]),
+        "explanation": str(row[6]),
+        "mitre_techniques": json.loads(str(row[7])),
+        "investigation_steps": json.loads(str(row[8])),
+        "response_steps": json.loads(str(row[9])),
+        "created_at": str(row[10]),
+        "citations": citations,
     }

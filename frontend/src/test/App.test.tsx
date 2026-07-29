@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import {
   alertFixture,
+  enrichmentFixture,
   eventFixture,
   statsFixture,
   summaryFixture,
@@ -19,6 +20,7 @@ const apiMocks = vi.hoisted(() => ({
   getAlert: vi.fn(),
   runDetections: vi.fn(),
   generateSummary: vi.fn(),
+  generateEnrichment: vi.fn(),
   getErrorMessage: (error: unknown) =>
     error instanceof Error ? error.message : "Unexpected API error.",
 }));
@@ -38,6 +40,7 @@ beforeEach(() => {
     detected_by_type: { ssh_brute_force: 4 },
   });
   apiMocks.generateSummary.mockResolvedValue(summaryFixture);
+  apiMocks.generateEnrichment.mockResolvedValue(enrichmentFixture);
 });
 
 describe("dashboard", () => {
@@ -107,6 +110,9 @@ describe("alert investigations", () => {
     const dialog = screen.getByRole("dialog", { name: "Possible SSH brute force" });
     expect(within(dialog).getByText("alice")).toBeInTheDocument();
     expect(within(dialog).getByText("Observed rule evidence")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/No enrichment has been generated/)
+    ).toBeInTheDocument();
   });
 
   it("generates and displays a local summary", async () => {
@@ -140,6 +146,65 @@ describe("alert investigations", () => {
       await screen.findAllByText(
         "AI configuration is missing. Set AI_PROVIDER, AI_MODEL, and AI_API_KEY.",
       ),
+    ).toHaveLength(2);
+  });
+
+  it("generates local enrichment and displays mappings and source evidence", async () => {
+    const user = userEvent.setup();
+    apiMocks.getAlert.mockResolvedValue({
+      ...alertFixture,
+      enrichment: enrichmentFixture,
+    });
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Alerts" }));
+    await screen.findByText("SSH Brute Force");
+    await user.click(screen.getByRole("row", { name: "Open alert 1" }));
+    await user.click(
+      screen.getByRole("button", { name: "Generate local enrichment" })
+    );
+
+    expect(apiMocks.generateEnrichment).toHaveBeenCalledWith(1, false);
+    expect(await screen.findByText("T1110 Brute Force")).toBeInTheDocument();
+    expect(screen.getByText(/Related behavior; not a proven/)).toBeInTheDocument();
+    expect(screen.getAllByText(/MITRE ATT&CK/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/Score 2.451000/)).toBeInTheDocument();
+    expect(screen.getByText("MITRE attribution")).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Open official source" })
+    ).toHaveAttribute("href", "https://attack.mitre.org/techniques/T1110/");
+  });
+
+  it("shows the enrichment loading state", async () => {
+    const user = userEvent.setup();
+    apiMocks.generateEnrichment.mockReturnValue(new Promise(() => undefined));
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Alerts" }));
+    await screen.findByText("SSH Brute Force");
+    await user.click(screen.getByRole("row", { name: "Open alert 1" }));
+    await user.click(
+      screen.getByRole("button", { name: "Generate local enrichment" })
+    );
+    expect(
+      screen.getByRole("button", { name: "Retrieving local guidance..." })
+    ).toBeDisabled();
+  });
+
+  it("shows a safe AI enrichment configuration error", async () => {
+    const user = userEvent.setup();
+    apiMocks.generateEnrichment.mockRejectedValue(
+      new Error("Missing AI configuration: AI_PROVIDER, AI_MODEL, AI_API_KEY.")
+    );
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Alerts" }));
+    await screen.findByText("SSH Brute Force");
+    await user.click(screen.getByRole("row", { name: "Open alert 1" }));
+    await user.click(
+      screen.getByRole("button", { name: "Generate AI enrichment" })
+    );
+    expect(
+      await screen.findAllByText(
+        "Missing AI configuration: AI_PROVIDER, AI_MODEL, AI_API_KEY."
+      )
     ).toHaveLength(2);
   });
 });

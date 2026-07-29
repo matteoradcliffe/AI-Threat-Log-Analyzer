@@ -309,6 +309,83 @@ class ApiTests(unittest.TestCase):
             400,
         )
 
+    def test_knowledge_ingestion_search_and_path_rejection(self) -> None:
+        empty = self.client.get("/api/knowledge/search?q=password+spraying")
+        self.assertEqual(empty.status_code, 200)
+        self.assertEqual(empty.get_json()["data"], [])
+
+        ingested = self.client.post("/api/knowledge/ingest")
+        self.assertEqual(ingested.status_code, 201)
+        self.assertEqual(ingested.get_json()["data"]["inserted"], 6)
+        duplicate = self.client.post("/api/knowledge/ingest")
+        self.assertEqual(duplicate.status_code, 200)
+        self.assertEqual(duplicate.get_json()["data"]["skipped"], 6)
+
+        search = self.client.get(
+            "/api/knowledge/search?q=password+spraying&top_k=2"
+        )
+        self.assertEqual(search.status_code, 200)
+        results = search.get_json()["data"]
+        self.assertLessEqual(len(results), 2)
+        self.assertEqual(results[0]["external_id"], "T1110.003")
+        self.assertIn("retrieval_score", results[0])
+        self.assertIn("source_url", results[0])
+
+        self.assert_error(
+            self.client.post(
+                "/api/knowledge/ingest", json={"path": "C:/sensitive"}
+            ),
+            400,
+        )
+        self.assert_error(
+            self.client.get("/api/knowledge/search?q=test&top_k=21"), 400
+        )
+
+    def test_local_enrichment_get_missing_alert_and_missing_knowledge(self) -> None:
+        no_enrichment = self.client.get("/api/alerts/1/enrichment")
+        self.assertEqual(no_enrichment.status_code, 200)
+        self.assertIsNone(no_enrichment.get_json()["data"])
+        self.assert_error(self.client.post("/api/alerts/999/enrich"), 404)
+        missing_knowledge = self.client.post(
+            "/api/alerts/1/enrich", json={"use_ai": False}
+        )
+        self.assert_error(missing_knowledge, 400)
+        self.assertIn("Ingest", missing_knowledge.get_json()["error"])
+
+    def test_local_enrichment_is_stored_deduplicated_and_cited(self) -> None:
+        self.client.post("/api/knowledge/ingest")
+        created = self.client.post(
+            "/api/alerts/1/enrich", json={"use_ai": False}
+        )
+        self.assertEqual(created.status_code, 201)
+        data = created.get_json()["data"]
+        self.assertTrue(data["created"])
+        self.assertEqual(data["method"], "local")
+        self.assertIn("203.0.113.50", data["observed_facts"])
+        self.assertTrue(data["investigation_steps"])
+        self.assertTrue(data["citations"])
+        self.assertIn("retrieval_score", data["citations"][0])
+
+        duplicate = self.client.post(
+            "/api/alerts/1/enrich", json={"use_ai": False}
+        )
+        self.assertEqual(duplicate.status_code, 200)
+        self.assertFalse(duplicate.get_json()["data"]["created"])
+        retrieved = self.client.get("/api/alerts/1/enrichment")
+        self.assertEqual(retrieved.status_code, 200)
+        self.assertEqual(retrieved.get_json()["data"]["id"], data["id"])
+        detail = self.client.get("/api/alerts/1").get_json()["data"]
+        self.assertEqual(detail["enrichment"]["id"], data["id"])
+
+    def test_ai_enrichment_missing_configuration_is_safe(self) -> None:
+        self.client.post("/api/knowledge/ingest")
+        with patch.dict(os.environ, {}, clear=True):
+            response = self.client.post(
+                "/api/alerts/1/enrich", json={"use_ai": True}
+            )
+        self.assert_error(response, 400)
+        self.assertIn("Missing AI configuration", response.get_json()["error"])
+
     def test_unknown_routes_use_consistent_json_errors(self) -> None:
         self.assert_error(self.client.get("/api/does-not-exist"), 404)
 

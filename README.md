@@ -17,6 +17,7 @@ This project is designed to strengthen skills in Linux, Python, SQL, backend dev
 * Provide a REST API for querying logs and alerts
 * Build a command-line interface for security investigations
 * Investigate activity through a React web dashboard
+* Enrich alerts with cited local MITRE ATT&CK and incident-response guidance
 
 ## Technologies
 
@@ -590,7 +591,122 @@ cd frontend
 npm run dev
 ```
 
+## Milestone 11: Transparent local RAG enrichment
+
+Retrieval-augmented generation (RAG) grounds an explanation in retrieved source
+material. In this project, SQLite FTS5 searches a small local knowledge base and
+returns ranked excerpts before any enrichment is generated. The detector remains
+the only component that creates alerts.
+
+```text
+Rule-based detector -> stored alert -> FTS5 retrieval -> cited excerpts
+                                                        |
+                                                        v
+                                  local rules or optional AI explanation
+                                                        |
+                                                        v
+                              stored enrichment + immutable citations
+```
+
+The bundled corpus contains concise, attributed guidance for the existing SSH
+detections from:
+
+* MITRE ATT&CK T1110 Brute Force
+* MITRE ATT&CK T1110.003 Password Spraying
+* MITRE ATT&CK T1078 Valid Accounts
+* MITRE ATT&CK T1087 Account Discovery
+* CISA incident-response playbooks
+* NIST SP 800-61 Revision 3
+
+Each local JSON document preserves its title, organization, source URL, external
+or technique ID, import date, and licensing or attribution note. The content is
+paraphrased and intentionally small. © The MITRE Corporation. ATT&CK is a
+registered trademark of The MITRE Corporation.
+
+### Import, search, and enrich from the CLI
+
+```powershell
+# Import the bundled local JSON, Markdown, and text files
+python src/cli.py knowledge ingest
+
+# Search ranked excerpts without a network connection
+python src/cli.py knowledge search --query "SSH password spraying"
+
+# Generate deterministic, fully local guidance
+python src/cli.py enrich --alert-id 1 --local
+
+# Use the configured AI provider with only the alert and retrieved excerpts
+python src/cli.py enrich --alert-id 1 --ai
+```
+
+Ingestion is repeatable: unchanged documents and chunks are skipped, while a
+changed source is safely replaced without deleting events, alerts, summaries, or
+other sources. Import knowledge before requesting enrichment. A clear message is
+returned when the knowledge base is empty, no source matches, the alert does not
+exist, or optional AI configuration is missing.
+
+### RAG API
+
+The API does not accept arbitrary knowledge paths. `POST /api/knowledge/ingest`
+always uses the bundled `knowledge/` directory.
+
+```powershell
+# Import bundled sources
+Invoke-RestMethod -Method Post http://localhost:5000/api/knowledge/ingest
+
+# Search the local index
+Invoke-RestMethod "http://localhost:5000/api/knowledge/search?q=password%20spraying&top_k=5"
+
+# Generate or retrieve local enrichment
+Invoke-RestMethod -Method Post `
+  -ContentType "application/json" `
+  -Body '{"use_ai":false}' `
+  http://localhost:5000/api/alerts/1/enrich
+Invoke-RestMethod http://localhost:5000/api/alerts/1/enrichment
+```
+
+All responses use the existing `{"success": true, "data": ...}` envelope. The
+alert detail response also includes the latest stored enrichment.
+
+### Sources, mappings, and safety boundaries
+
+Every enrichment records:
+
+* observed facts copied from the structured alert;
+* a possible explanation that states uncertainty;
+* data-driven ATT&CK mappings labeled `related`, never `proven`;
+* investigation and response checklists;
+* the exact retrieved excerpts, source metadata, and retrieval scores;
+* local or AI method, provider, model, and creation time.
+
+The dashboard shows those sections and opens only HTTP or HTTPS source links.
+AI-assisted enrichment sends the structured alert and top retrieved excerpts,
+not raw log messages or the full database. The prompt treats retrieved text as
+untrusted, forbids invented evidence, and cannot change alerts, severity,
+thresholds, or remediation state. API keys remain backend-only environment
+variables and are never written to SQLite or browser assets.
+
+Automated ATT&CK mappings describe resemblance, not attribution or proof of an
+intrusion. FTS5 lexical ranking can miss synonymous wording. The small bundled
+corpus is not a substitute for current organizational procedures, full threat
+intelligence, or analyst judgment. AI output may be incomplete or incorrect and
+must be validated against the original evidence.
+
+### Docker usage
+
+The backend image includes the local `knowledge/` directory. After Compose is
+running, import and test local enrichment through the persistent database:
+
+```powershell
+docker compose up --build -d
+docker compose exec backend python src/cli.py knowledge ingest
+docker compose exec backend python src/cli.py enrich --alert-id 1 --local
+```
+
+Knowledge documents, chunks, enrichments, and citations use the existing SQLite
+database in the `ai-threat-log-analyzer-data` volume. No vector database service
+or AI key is required for local enrichment.
+
 ## Status
 
-Milestone 10 is implemented locally on the
-`codex/milestone-10-docker-packaging` branch.
+Milestone 11 is implemented on the `codex/milestone-11-local-rag` branch.

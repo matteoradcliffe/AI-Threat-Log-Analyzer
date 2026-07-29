@@ -1,4 +1,10 @@
-import type { Alert, AlertSummary, AuthEvent, DashboardStats } from "../types";
+import type {
+  Alert,
+  AlertEnrichment,
+  AlertSummary,
+  AuthEvent,
+  DashboardStats
+} from "../types";
 
 export const summaryFixture: AlertSummary = {
   id: 4,
@@ -7,6 +13,47 @@ export const summaryFixture: AlertSummary = {
   model: "rule-based",
   summary: "Rule-based summary: repeated failed SSH authentication was observed.",
   created_at: "2026-07-29T14:10:00",
+};
+
+export const enrichmentFixture: AlertEnrichment = {
+  id: 9,
+  alert_id: 1,
+  method: "local",
+  provider: "local",
+  model: "fts5-rules-v1",
+  observed_facts:
+    "The detector observed 8 related events from 192.0.2.10 for alice.",
+  explanation:
+    "The pattern may be consistent with credential guessing, but does not prove compromise. [S1]",
+  mitre_techniques: [
+    {
+      technique_id: "T1110",
+      name: "Brute Force",
+      source_url: "https://attack.mitre.org/techniques/T1110/",
+      rationale: "Repeated failures resemble credential guessing.",
+      relationship: "related",
+      supporting_source: "Brute Force",
+      supporting_source_label: "S1"
+    }
+  ],
+  investigation_steps: ["Validate the source and affected account."],
+  response_steps: ["Preserve logs before authorized containment."],
+  citations: [
+    {
+      id: 2,
+      document_id: 1,
+      chunk_index: 0,
+      content: "Repeated SSH failures can be consistent with brute force.",
+      title: "Brute Force",
+      organization: "MITRE ATT&CK",
+      source_url: "https://attack.mitre.org/techniques/T1110/",
+      external_id: "T1110",
+      license_info: "MITRE attribution",
+      imported_at: "2026-07-29",
+      retrieval_score: 2.451
+    }
+  ],
+  created_at: "2026-07-29T14:20:00"
 };
 
 export const alertFixture: Alert = {
@@ -25,6 +72,7 @@ export const alertFixture: Alert = {
   recommendation: "Review the source IP and affected account activity.",
   created_at: "2026-07-29T13:05:00",
   summary: null,
+  enrichment: null,
 };
 
 export const eventFixture: AuthEvent = {

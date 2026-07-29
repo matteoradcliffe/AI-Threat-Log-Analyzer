@@ -4,6 +4,7 @@ import { AlertDetailsDialog } from "../components/AlertDetailsDialog";
 import { PageFeedback } from "../components/PageFeedback";
 import { SeverityBadge } from "../components/SeverityBadge";
 import {
+  generateEnrichment,
   generateSummary,
   getAlert,
   getAlerts,
@@ -117,6 +118,31 @@ export function AlertsPage({ refreshToken, onNotify }: AlertsPageProps) {
         message: useAi
           ? "AI summary created successfully."
           : "Local rule-based summary created successfully.",
+      });
+      return refreshed;
+    } catch (requestError) {
+      const message = getErrorMessage(requestError);
+      onNotify({ id: Date.now(), type: "error", message });
+      throw requestError;
+    }
+  }
+
+  async function handleEnrichment(alert: Alert, useAi: boolean): Promise<Alert> {
+    try {
+      await generateEnrichment(alert.id, useAi);
+      const refreshed = await getAlert(alert.id);
+      setAlerts((current) =>
+        current.map((currentAlert) =>
+          currentAlert.id === alert.id ? refreshed : currentAlert,
+        ),
+      );
+      setSelectedAlert(refreshed);
+      onNotify({
+        id: Date.now(),
+        type: "success",
+        message: useAi
+          ? "AI-assisted enrichment created successfully."
+          : "Local evidence-backed enrichment created successfully.",
       });
       return refreshed;
     } catch (requestError) {
@@ -288,6 +314,7 @@ export function AlertsPage({ refreshToken, onNotify }: AlertsPageProps) {
           alert={selectedAlert}
           onClose={() => setSelectedAlert(null)}
           onGenerateSummary={handleSummary}
+          onGenerateEnrichment={handleEnrichment}
         />
       )}
     </section>
