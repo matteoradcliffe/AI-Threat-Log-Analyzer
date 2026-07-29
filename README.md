@@ -154,6 +154,215 @@ python -m unittest discover -s tests -v
 * Overlapping rules can produce multiple legitimate alerts for the same activity.
 * Matches are deterministic non-overlapping clusters per rule and source IP.
 
+## Milestone 6: Command-line investigation interface
+
+The analyzer now includes a standard-library command-line interface for searching
+stored events and alerts or rerunning every detection rule.
+
+From the repository root:
+
+```powershell
+python src/cli.py events
+python src/cli.py events --ip 192.0.2.10
+python src/cli.py events --user alice
+python src/cli.py events --type failed_login
+python src/cli.py alerts
+python src/cli.py alerts --severity High
+python src/cli.py alerts --type brute_force
+python src/cli.py detect
+python src/cli.py --help
+```
+
+Event and alert filters are mutually exclusive within their command. The CLI
+accepts `failed_login` as a readable alias for the stored `failed_password` event
+type and `brute_force` as an alias for the stored `ssh_brute_force` alert type.
+Severity matching is case-insensitive.
+
+## Milestone 7: Safe alert summaries
+
+Stored alerts can now receive concise threat explanations from an optional LLM
+provider. Detection remains entirely rule-based: the four tested SSH rules decide
+whether an alert exists, its severity, its evidence, and its time window. AI only
+explains an alert that already exists and cannot modify events, alerts, detection
+thresholds, or severity.
+
+Each prompt contains only structured alert evidence and instructs the model to:
+
+* keep observed facts separate from possible explanations;
+* avoid inventing usernames, IP addresses, events, or attack details;
+* state uncertainty when evidence is missing or ambiguous;
+* avoid claiming successful compromise unless the alert records a successful login;
+* return concise professional plain text and recommended investigation steps.
+
+AI-generated text may still be incomplete or incorrect. Analysts must verify it
+against the stored alert and underlying authentication events.
+
+### AI setup
+
+The initial provider implementation uses the OpenAI Responses API. Copy the
+variable names from `.env.example` into the process environment and replace the
+placeholder key. The application intentionally does not load `.env` files.
+
+PowerShell:
+
+```powershell
+$env:AI_PROVIDER = "openai"
+$env:AI_MODEL = "gpt-5.6-sol"
+$env:AI_API_KEY = "your-api-key"
+python src/cli.py summarize --alert-id 1
+```
+
+Bash:
+
+```bash
+export AI_PROVIDER="openai"
+export AI_MODEL="gpt-5.6-sol"
+export AI_API_KEY="your-api-key"
+python src/cli.py summarize --alert-id 1
+```
+
+`AI_MODEL` is explicit so deployments can select and test an appropriate model.
+The API key is used only in the provider authorization header. It is never sent
+inside the prompt, printed, stored in SQLite, or committed. `.env` is ignored by
+Git, and `.env.example` contains placeholders only.
+
+### Summary commands
+
+```powershell
+# Generate or display an AI summary for one alert
+python src/cli.py summarize --alert-id 1
+
+# Generate AI summaries only for alerts missing one from this provider/model
+python src/cli.py summarize --all
+
+# Generate a deterministic summary without a network connection or API key
+python src/cli.py summarize --alert-id 1 --local
+
+# Generate local summaries for every alert missing the local summary
+python src/cli.py summarize --all --local
+
+# Show one alert's full evidence and its latest stored summary
+python src/cli.py alerts --id 1
+```
+
+Local output is clearly labeled `[Rule-based summary]`. Summaries are stored in a
+separate `alert_summaries` table. The unique alert/provider/model identity prevents
+accidental duplicates, and rerunning a completed command displays the existing
+summary instead of calling the provider again.
+
+If `AI_PROVIDER`, `AI_MODEL`, or `AI_API_KEY` is missing, AI commands return a
+clear configuration error and suggest `--local`. Event search, alert search, and
+detection commands continue to work normally without AI configuration.
+
+## Milestone 8: Flask REST API
+
+The existing investigation functions are now available through a JSON REST API
+for a future separately hosted frontend. SQL remains in `database.py`, detection
+logic remains in `detector.py`, and summary generation remains in
+`ai_summary.py`. The API validates HTTP input and orchestrates those functions.
+
+### Installation
+
+Python 3.9 or newer is required by the Flask dependencies.
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+The dependency file pins Flask and Flask-CORS to tested releases.
+
+### API configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DATABASE_PATH` | `data/threat_log.db` | SQLite database used by the API |
+| `FLASK_HOST` | `127.0.0.1` | Development server bind address |
+| `FLASK_PORT` | `5000` | Development server port |
+| `FLASK_DEBUG` | `false` | Enables Flask debug mode only when explicitly true |
+| `FRONTEND_ORIGIN` | unset | Exact origin allowed to make cross-origin API requests |
+| `AI_PROVIDER` | unset | AI provider used when `use_ai` is true |
+| `AI_MODEL` | unset | AI model used when `use_ai` is true |
+| `AI_API_KEY` | unset | Provider key used when `use_ai` is true |
+
+Start the development API:
+
+```powershell
+$env:DATABASE_PATH = "data/threat_log.db"
+$env:FLASK_HOST = "127.0.0.1"
+$env:FLASK_PORT = "5000"
+$env:FLASK_DEBUG = "false"
+$env:FRONTEND_ORIGIN = "http://localhost:5173"
+python src/api.py
+```
+
+Debug mode is disabled by default. The built-in Flask server is for local
+development, not production deployment.
+
+Cross-origin access is disabled when `FRONTEND_ORIGIN` is unset. Configure the
+exact frontend origin during development. The API rejects `*` because allowing
+every website to call future state-changing endpoints would unnecessarily widen
+the browser trust boundary.
+
+### Endpoints
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `GET` | `/api/health` | API health status |
+| `GET` | `/api/events` | List and filter events |
+| `GET` | `/api/events/<event_id>` | Retrieve one event |
+| `GET` | `/api/alerts` | List and filter alerts |
+| `GET` | `/api/alerts/<alert_id>` | Retrieve an alert and latest stored summary |
+| `POST` | `/api/detections/run` | Rerun every rule and store only new alerts |
+| `POST` | `/api/alerts/<alert_id>/summarize` | Create or retrieve a local or AI summary |
+| `GET` | `/api/stats` | Dashboard totals and grouped statistics |
+
+Event query parameters are `ip`, `username`, `event_type`, `start_time`,
+`end_time`, and `limit`. Alert query parameters are `severity`, `alert_type`,
+`source_ip`, `start_time`, `end_time`, and `limit`. Filters are combined with
+`AND`. Timestamps use the stored server-local format `YYYY-MM-DDTHH:MM:SS` and
+range boundaries are inclusive. Limits must be from 1 through 1000.
+
+Examples:
+
+```powershell
+curl.exe "http://127.0.0.1:5000/api/health"
+curl.exe "http://127.0.0.1:5000/api/events?ip=192.0.2.10&limit=25"
+curl.exe "http://127.0.0.1:5000/api/alerts?severity=High"
+curl.exe "http://127.0.0.1:5000/api/alerts/1"
+curl.exe -X POST "http://127.0.0.1:5000/api/detections/run"
+
+# Local rule-based summary; this is the default and needs no request body
+curl.exe -X POST "http://127.0.0.1:5000/api/alerts/1/summarize"
+
+# Optional AI summary
+curl.exe -X POST -H "Content-Type: application/json" `
+  -d '{"use_ai":true}' `
+  "http://127.0.0.1:5000/api/alerts/1/summarize"
+```
+
+A successful list response:
+
+```json
+{
+  "success": true,
+  "data": []
+}
+```
+
+A missing-resource or validation response:
+
+```json
+{
+  "success": false,
+  "error": "Alert not found"
+}
+```
+
+Local summaries return HTTP 201 when newly stored and HTTP 200 when the same
+alert/provider/model summary already exists. AI summary requests return HTTP 400
+when configuration is missing. The LLM only explains an existing alert and
+cannot create alerts, change their severity, or run detections.
+
 ## Status
 
 🚧 Currently under development.

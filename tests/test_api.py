@@ -1,0 +1,340 @@
+"""Integration tests for the Flask REST API."""
+
+import os
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+
+SRC_DIRECTORY = Path(__file__).resolve().parent.parent / "src"
+sys.path.insert(0, str(SRC_DIRECTORY))
+
+from api import create_app  # noqa: E402
+from database import (  # noqa: E402
+    Alert,
+    create_alerts_table,
+    create_auth_events_table,
+    insert_alerts,
+    insert_auth_events,
+    open_database,
+)
+from parser import AuthEvent  # noqa: E402
+
+
+def make_event(
+    number: int,
+    minute: int,
+    username: str,
+    ip_address: str = "192.0.2.10",
+    event_type: str = "failed_password",
+) -> AuthEvent:
+    """Build normalized event evidence for an API test database."""
+    event_time = datetime(2026, 7, 11, 9, 0) + timedelta(minutes=minute)
+    return {
+        "timestamp": event_time.strftime("%b %d %H:%M:%S"),
+        "event_timestamp": event_time.isoformat(timespec="seconds"),
+        "username": username,
+        "ip_address": ip_address,
+        "event_type": event_type,
+        "is_invalid_user": False,
+        "raw_message": f"API test authentication event {number}",
+    }
+
+
+def make_alert(
+    alert_type: str,
+    severity: str,
+    source_ip: str,
+    hour: int,
+) -> Alert:
+    """Build one stored API alert with a distinct detection window."""
+    return {
+        "alert_type": alert_type,
+        "title": f"Test {alert_type}",
+        "severity": severity,
+        "source_ip": source_ip,
+        "event_count": 3,
+        "window_start": f"2026-07-11T{hour:02d}:00:00",
+        "window_end": f"2026-07-11T{hour:02d}:04:00",
+        "description": f"Rule evidence for {alert_type}.",
+        "recommendation": "Review the related authentication events.",
+    }
+
+
+class ApiTests(unittest.TestCase):
+    """Exercise API reads, filters, writes, validation, stats, and errors."""
+
+    def setUp(self) -> None:
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.database_path = Path(self.temporary_directory.name) / "api.db"
+        connection = open_database(self.database_path)
+        create_auth_events_table(connection)
+        create_alerts_table(connection)
+        insert_auth_events(
+            connection,
+            [
+                make_event(1, 0, "alice"),
+                make_event(2, 1, "bob"),
+                make_event(3, 2, "carol"),
+                make_event(4, 3, "alice", event_type="accepted_password"),
+                make_event(5, 60, "dave", ip_address="198.51.100.20"),
+            ],
+        )
+        insert_alerts(
+            connection,
+            [
+                make_alert("ssh_brute_force", "high", "203.0.113.50", 8),
+                make_alert(
+                    "invalid_user_enumeration",
+                    "medium",
+                    "198.51.100.20",
+                    9,
+                ),
+            ],
+        )
+        connection.close()
+
+        self.environment = patch.dict(os.environ, {"FRONTEND_ORIGIN": ""})
+        self.environment.start()
+        self.app = create_app(self.database_path)
+        self.app.config["TESTING"] = True
+        self.client = self.app.test_client()
+
+    def tearDown(self) -> None:
+        self.environment.stop()
+        self.temporary_directory.cleanup()
+
+    def assert_error(self, response: object, status: int) -> None:
+        """Verify the standard API error envelope."""
+        self.assertEqual(response.status_code, status)
+        payload = response.get_json()
+        self.assertEqual(payload["success"], False)
+        self.assertIsInstance(payload["error"], str)
+        self.assertEqual(set(payload), {"success", "error"})
+
+    def test_health_endpoint(self) -> None:
+        response = self.client.get("/api/health")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.get_json(),
+            {"success": True, "data": {"status": "ok"}},
+        )
+
+    def test_event_listing_and_combined_filtering(self) -> None:
+        response = self.client.get("/api/events")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.get_json()["data"]), 5)
+
+        filtered = self.client.get(
+            "/api/events",
+            query_string={
+                "ip": "192.0.2.10",
+                "username": "alice",
+                "event_type": "failed_login",
+                "start_time": "2026-07-11T09:00:00",
+                "end_time": "2026-07-11T09:02:00",
+                "limit": "1",
+            },
+        )
+        events = filtered.get_json()["data"]
+        self.assertEqual(filtered.status_code, 200)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["username"], "alice")
+        self.assertEqual(events[0]["event_type"], "failed_password")
+
+    def test_retrieve_one_event(self) -> None:
+        response = self.client.get("/api/events/1")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["data"]["id"], 1)
+        self.assertEqual(response.get_json()["data"]["username"], "alice")
+
+    def test_missing_event_response(self) -> None:
+        self.assert_error(self.client.get("/api/events/999"), 404)
+
+    def test_alert_listing_and_combined_filtering(self) -> None:
+        response = self.client.get("/api/alerts")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.get_json()["data"]), 2)
+
+        filtered = self.client.get(
+            "/api/alerts",
+            query_string={
+                "severity": "High",
+                "alert_type": "brute_force",
+                "source_ip": "203.0.113.50",
+                "start_time": "2026-07-11T07:59:59",
+                "end_time": "2026-07-11T08:05:00",
+                "limit": "1",
+            },
+        )
+        alerts = filtered.get_json()["data"]
+        self.assertEqual(filtered.status_code, 200)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]["alert_type"], "ssh_brute_force")
+
+    def test_retrieve_one_alert_includes_summary(self) -> None:
+        created = self.client.post("/api/alerts/1/summarize")
+        self.assertEqual(created.status_code, 201)
+
+        response = self.client.get("/api/alerts/1")
+        data = response.get_json()["data"]
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(data["id"], 1)
+        self.assertEqual(data["summary"]["provider"], "local")
+        self.assertIn("[Rule-based summary]", data["summary"]["summary"])
+
+    def test_missing_alert_response(self) -> None:
+        self.assert_error(self.client.get("/api/alerts/999"), 404)
+
+    def test_stats_endpoint(self) -> None:
+        response = self.client.get("/api/stats")
+        data = response.get_json()["data"]
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(data["total_events"], 5)
+        self.assertEqual(data["total_alerts"], 2)
+        self.assertEqual(data["alerts_by_severity"], {"high": 1, "medium": 1})
+        self.assertEqual(data["alerts_by_type"]["ssh_brute_force"], 1)
+        self.assertEqual(
+            data["failed_vs_successful_logins"],
+            {"failed": 4, "successful": 1},
+        )
+        self.assertEqual(
+            data["most_active_source_ips"][0],
+            {"source_ip": "192.0.2.10", "event_count": 4},
+        )
+
+    def test_running_detections_stores_only_new_alerts(self) -> None:
+        first = self.client.post("/api/detections/run")
+        first_data = first.get_json()["data"]
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first_data["detected_count"], 3)
+        self.assertEqual(first_data["inserted_count"], 3)
+
+        second = self.client.post("/api/detections/run")
+        second_data = second.get_json()["data"]
+        self.assertEqual(second_data["detected_count"], 3)
+        self.assertEqual(second_data["inserted_count"], 0)
+
+    def test_creating_local_summary_defaults_to_local_and_deduplicates(self) -> None:
+        first = self.client.post("/api/alerts/1/summarize")
+        first_data = first.get_json()["data"]
+        self.assertEqual(first.status_code, 201)
+        self.assertTrue(first_data["created"])
+        self.assertEqual(first_data["provider"], "local")
+        self.assertEqual(first_data["model"], "rule-based-v1")
+
+        second = self.client.post(
+            "/api/alerts/1/summarize", json={"use_ai": False}
+        )
+        self.assertEqual(second.status_code, 200)
+        self.assertFalse(second.get_json()["data"]["created"])
+
+    @patch("api.create_summary_provider")
+    @patch("api.generate_alert_summary", return_value="Mocked AI summary.")
+    def test_ai_summary_path_is_fully_mocked(
+        self, mocked_generate: object, mocked_provider: object
+    ) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "AI_PROVIDER": "openai",
+                "AI_MODEL": "test-model",
+                "AI_API_KEY": "not-a-real-key",
+            },
+        ):
+            response = self.client.post(
+                "/api/alerts/1/summarize", json={"use_ai": True}
+            )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.get_json()["data"]["summary"], "Mocked AI summary.")
+        self.assertTrue(mocked_generate.called)
+        self.assertTrue(mocked_provider.called)
+
+    def test_missing_ai_configuration_is_a_clear_client_error(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            response = self.client.post(
+                "/api/alerts/1/summarize", json={"use_ai": True}
+            )
+        self.assert_error(response, 400)
+        self.assertIn("Missing AI configuration", response.get_json()["error"])
+
+    def test_invalid_query_values_return_consistent_errors(self) -> None:
+        requests = (
+            "/api/events?limit=0",
+            "/api/events?limit=not-a-number",
+            "/api/events?event_type=unknown",
+            "/api/events?ip=not-an-ip",
+            "/api/events?start_time=July-11",
+            (
+                "/api/events?start_time=2026-07-11T10:00:00"
+                "&end_time=2026-07-11T09:00:00"
+            ),
+            "/api/alerts?severity=low",
+            "/api/alerts?alert_type=unknown",
+            "/api/alerts?source_ip=invalid",
+            "/api/events?unknown=value",
+        )
+        for url in requests:
+            with self.subTest(url=url):
+                self.assert_error(self.client.get(url), 400)
+
+    def test_invalid_ids_and_json_bodies_return_consistent_errors(self) -> None:
+        self.assert_error(self.client.get("/api/events/not-a-number"), 400)
+        self.assert_error(self.client.get("/api/alerts/0"), 400)
+        self.assert_error(
+            self.client.post(
+                "/api/alerts/1/summarize",
+                data="{",
+                content_type="application/json",
+            ),
+            400,
+        )
+        self.assert_error(
+            self.client.post("/api/alerts/1/summarize", json=[]),
+            400,
+        )
+        self.assert_error(
+            self.client.post(
+                "/api/alerts/1/summarize", json={"use_ai": "yes"}
+            ),
+            400,
+        )
+        self.assert_error(
+            self.client.post(
+                "/api/alerts/1/summarize", json={"extra": True}
+            ),
+            400,
+        )
+
+    def test_unknown_routes_use_consistent_json_errors(self) -> None:
+        self.assert_error(self.client.get("/api/does-not-exist"), 404)
+
+    def test_cors_is_disabled_by_default_and_exact_when_configured(self) -> None:
+        default_response = self.client.get(
+            "/api/health", headers={"Origin": "http://localhost:5173"}
+        )
+        self.assertIsNone(default_response.headers.get("Access-Control-Allow-Origin"))
+
+        with patch.dict(
+            os.environ, {"FRONTEND_ORIGIN": "http://localhost:5173"}
+        ):
+            cors_app = create_app(self.database_path)
+        cors_client = cors_app.test_client()
+        allowed = cors_client.get(
+            "/api/health", headers={"Origin": "http://localhost:5173"}
+        )
+        rejected = cors_client.get(
+            "/api/health", headers={"Origin": "http://malicious.example"}
+        )
+        self.assertEqual(
+            allowed.headers.get("Access-Control-Allow-Origin"),
+            "http://localhost:5173",
+        )
+        self.assertIsNone(rejected.headers.get("Access-Control-Allow-Origin"))
+
+
+if __name__ == "__main__":
+    unittest.main()

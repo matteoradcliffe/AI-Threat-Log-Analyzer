@@ -282,3 +282,17 @@ def detect_invalid_user_enumeration(
                 }
             )
     return alerts
+
+
+def run_all_detections(
+    connection: sqlite3.Connection,
+) -> dict[str, list[Alert]]:
+    """Run every SSH detection rule and group alerts by their rule type."""
+    return {
+        "ssh_brute_force": detect_ssh_brute_force(connection),
+        "password_spraying": detect_password_spraying(connection),
+        "successful_login_after_failures": (
+            detect_successful_login_after_failures(connection)
+        ),
+        "invalid_user_enumeration": detect_invalid_user_enumeration(connection),
+    }

@@ -12,10 +12,14 @@ sys.path.insert(0, str(SRC_DIRECTORY))
 
 from database import (  # noqa: E402
     Alert,
+    create_alert_summaries_table,
     create_alerts_table,
     create_auth_events_table,
+    get_alert_summary,
+    get_alerts_without_summaries,
     get_all_alerts,
     get_all_auth_events,
+    insert_alert_summary,
     insert_alert,
     insert_alerts,
     insert_auth_event,
@@ -185,6 +189,79 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(len(get_all_alerts(self.connection)), 1)
         self.assertTrue(insert_alert(self.connection, make_alert(11)))
         self.assertTrue(insert_alert(self.connection, make_alert(12)))
+
+    def test_summary_insertion_and_retrieval(self) -> None:
+        create_alerts_table(self.connection)
+        insert_alert(self.connection, make_alert())
+        alert_id = get_all_alerts(self.connection)[0]["id"]
+        create_alert_summaries_table(self.connection)
+
+        self.assertTrue(
+            insert_alert_summary(
+                self.connection,
+                alert_id,
+                "openai",
+                "test-model",
+                "A stored test summary.",
+            )
+        )
+        summary = get_alert_summary(
+            self.connection, alert_id, "openai", "test-model"
+        )
+        self.assertIsNotNone(summary)
+        assert summary is not None
+        self.assertEqual(summary["summary"], "A stored test summary.")
+        self.assertEqual(summary["alert_id"], alert_id)
+
+    def test_duplicate_summary_is_prevented(self) -> None:
+        create_alerts_table(self.connection)
+        insert_alert(self.connection, make_alert())
+        alert_id = get_all_alerts(self.connection)[0]["id"]
+        create_alert_summaries_table(self.connection)
+
+        self.assertTrue(
+            insert_alert_summary(
+                self.connection, alert_id, "openai", "test-model", "First."
+            )
+        )
+        self.assertFalse(
+            insert_alert_summary(
+                self.connection, alert_id, "openai", "test-model", "Second."
+            )
+        )
+        summary = get_alert_summary(self.connection, alert_id)
+        self.assertIsNotNone(summary)
+        assert summary is not None
+        self.assertEqual(summary["summary"], "First.")
+
+    def test_retrieve_alerts_without_selected_summary(self) -> None:
+        create_alerts_table(self.connection)
+        insert_alert(self.connection, make_alert(11))
+        insert_alert(self.connection, make_alert(12))
+        alerts = get_all_alerts(self.connection)
+        create_alert_summaries_table(self.connection)
+        insert_alert_summary(
+            self.connection,
+            alerts[0]["id"],
+            "local",
+            "rule-based-v1",
+            "Already summarized.",
+        )
+
+        missing = get_alerts_without_summaries(
+            self.connection, "local", "rule-based-v1"
+        )
+        self.assertEqual([alert["id"] for alert in missing], [alerts[1]["id"]])
+        self.assertEqual(
+            len(get_alerts_without_summaries(self.connection, "openai", "model")),
+            2,
+        )
+
+    def test_creating_summary_table_preserves_existing_alerts(self) -> None:
+        create_alerts_table(self.connection)
+        insert_alert(self.connection, make_alert())
+        create_alert_summaries_table(self.connection)
+        self.assertEqual(len(get_all_alerts(self.connection)), 1)
 
 
 if __name__ == "__main__":

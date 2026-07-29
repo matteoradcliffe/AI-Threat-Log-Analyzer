@@ -2,6 +2,7 @@
 
 import sqlite3
 from pathlib import Path
+from collections.abc import Sequence
 from typing import NotRequired, TypedDict
 
 from parser import AuthEvent
@@ -49,11 +50,51 @@ class StoredAlert(Alert):
     created_at: str
 
 
-def open_database(database_path: str | Path = DEFAULT_DATABASE_PATH) -> sqlite3.Connection:
+class AlertSummary(TypedDict):
+    """A stored explanation associated with one rule-generated alert."""
+
+    id: int
+    alert_id: int
+    provider: str
+    model: str
+    summary: str
+    created_at: str
+
+
+class DashboardStats(TypedDict):
+    """Aggregated counts used by API dashboard consumers."""
+
+    total_events: int
+    total_alerts: int
+    alerts_by_severity: dict[str, int]
+    alerts_by_type: dict[str, int]
+    failed_vs_successful_logins: dict[str, int]
+    most_active_source_ips: list[dict[str, int | str]]
+
+
+_EVENT_SELECT = """
+    SELECT id, timestamp, event_timestamp, username, ip_address, event_type,
+           is_invalid_user, raw_message
+    FROM auth_events
+"""
+
+_ALERT_SELECT = """
+    SELECT id, alert_type, title, severity, source_ip, event_count,
+           distinct_username_count, username, description, recommendation,
+           created_at, window_start, window_end, successful_login_timestamp
+    FROM alerts
+"""
+
+
+def open_database(
+    database_path: str | Path = DEFAULT_DATABASE_PATH,
+) -> sqlite3.Connection:
     """Open a SQLite connection and create its parent directory if necessary."""
     path = Path(database_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    return sqlite3.connect(path)
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA foreign_keys = ON")
+    return connection
 
 
 def create_auth_events_table(connection: sqlite3.Connection) -> None:
@@ -189,6 +230,25 @@ def create_alerts_table(connection: sqlite3.Connection) -> None:
     connection.commit()
 
 
+def create_alert_summaries_table(connection: sqlite3.Connection) -> None:
+    """Create separate, deduplicated AI-summary storage without altering alerts."""
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS alert_summaries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            alert_id INTEGER NOT NULL,
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (alert_id) REFERENCES alerts(id) ON DELETE CASCADE,
+            UNIQUE (alert_id, provider, model)
+        )
+        """
+    )
+    connection.commit()
+
+
 def insert_auth_event(connection: sqlite3.Connection, event: AuthEvent) -> bool:
     """Insert one event and return True, or return False if it is a duplicate."""
     cursor = connection.execute(
@@ -272,17 +332,10 @@ def insert_auth_events(
     return inserted_count
 
 
-def get_all_auth_events(connection: sqlite3.Connection) -> list[StoredAuthEvent]:
-    """Retrieve every stored event in insertion order."""
-    cursor = connection.execute(
-        """
-        SELECT id, timestamp, event_timestamp, username, ip_address, event_type,
-               is_invalid_user, raw_message
-        FROM auth_events
-        ORDER BY id
-        """
-    )
-
+def _event_rows_to_dicts(
+    rows: Sequence[tuple[object, ...]],
+) -> list[StoredAuthEvent]:
+    """Convert SQLite event rows into typed dictionaries."""
     return [
         {
             "id": row[0],
@@ -294,8 +347,87 @@ def get_all_auth_events(connection: sqlite3.Connection) -> list[StoredAuthEvent]
             "is_invalid_user": bool(row[6]),
             "raw_message": row[7],
         }
-        for row in cursor.fetchall()
+        for row in rows
     ]
+
+
+def get_events_filtered(
+    connection: sqlite3.Connection,
+    ip_address: str | None = None,
+    username: str | None = None,
+    event_type: str | None = None,
+    start_time: str | None = None,
+    end_time: str | None = None,
+    limit: int | None = None,
+) -> list[StoredAuthEvent]:
+    """Retrieve events matching all supplied filters using SQL parameters."""
+    clauses: list[str] = []
+    parameters: list[object] = []
+    for column, value in (
+        ("ip_address", ip_address),
+        ("username", username),
+        ("event_type", event_type),
+    ):
+        if value is not None:
+            clauses.append(f"{column} = ?")
+            parameters.append(value)
+    if start_time is not None:
+        clauses.append("event_timestamp >= ?")
+        parameters.append(start_time)
+    if end_time is not None:
+        clauses.append("event_timestamp <= ?")
+        parameters.append(end_time)
+
+    where_clause = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    query = f"{_EVENT_SELECT} {where_clause} ORDER BY id"
+    if limit is not None:
+        query += " LIMIT ?"
+        parameters.append(limit)
+    rows = connection.execute(query, tuple(parameters)).fetchall()
+    return _event_rows_to_dicts(rows)
+
+
+def get_events(connection: sqlite3.Connection) -> list[StoredAuthEvent]:
+    """Retrieve every stored authentication event in insertion order."""
+    return get_events_filtered(connection)
+
+
+def get_events_by_ip(
+    connection: sqlite3.Connection, ip_address: str
+) -> list[StoredAuthEvent]:
+    """Retrieve events whose source IP exactly matches the supplied value."""
+    return get_events_filtered(connection, ip_address=ip_address)
+
+
+def get_events_by_username(
+    connection: sqlite3.Connection, username: str
+) -> list[StoredAuthEvent]:
+    """Retrieve events whose username exactly matches the supplied value."""
+    return get_events_filtered(connection, username=username)
+
+
+def get_events_by_type(
+    connection: sqlite3.Connection, event_type: str
+) -> list[StoredAuthEvent]:
+    """Retrieve events whose stored event type exactly matches the supplied value."""
+    return get_events_filtered(connection, event_type=event_type)
+
+
+def get_event_by_id(
+    connection: sqlite3.Connection, event_id: int
+) -> StoredAuthEvent | None:
+    """Retrieve one authentication event by its SQLite ID."""
+    rows = connection.execute(
+        f"{_EVENT_SELECT} WHERE id = ?",
+        (event_id,),
+    ).fetchall()
+    events = _event_rows_to_dicts(rows)
+    return events[0] if events else None
+
+
+def get_all_auth_events(connection: sqlite3.Connection) -> list[StoredAuthEvent]:
+    """Retrieve every stored event; retained for backward compatibility."""
+    return get_events(connection)
 
 
 def insert_alert(connection: sqlite3.Connection, alert: Alert) -> bool:
@@ -361,18 +493,8 @@ def insert_alerts(connection: sqlite3.Connection, alerts: list[Alert]) -> int:
     return inserted_count
 
 
-def get_all_alerts(connection: sqlite3.Connection) -> list[StoredAlert]:
-    """Retrieve all stored alerts in insertion order."""
-    cursor = connection.execute(
-        """
-        SELECT id, alert_type, title, severity, source_ip, event_count,
-               distinct_username_count, username, description, recommendation,
-               created_at, window_start, window_end, successful_login_timestamp
-        FROM alerts
-        ORDER BY id
-        """
-    )
-
+def _alert_rows_to_dicts(rows: Sequence[tuple[object, ...]]) -> list[StoredAlert]:
+    """Convert SQLite alert rows into typed dictionaries."""
     return [
         {
             "id": row[0],
@@ -390,5 +512,245 @@ def get_all_alerts(connection: sqlite3.Connection) -> list[StoredAlert]:
             "window_end": row[12],
             "successful_login_timestamp": row[13],
         }
-        for row in cursor.fetchall()
+        for row in rows
     ]
+
+
+def get_alerts_filtered(
+    connection: sqlite3.Connection,
+    severity: str | None = None,
+    alert_type: str | None = None,
+    source_ip: str | None = None,
+    start_time: str | None = None,
+    end_time: str | None = None,
+    limit: int | None = None,
+) -> list[StoredAlert]:
+    """Retrieve alerts matching all supplied filters using SQL parameters."""
+    clauses: list[str] = []
+    parameters: list[object] = []
+    if severity is not None:
+        clauses.append("severity = ? COLLATE NOCASE")
+        parameters.append(severity)
+    for column, value in (
+        ("alert_type", alert_type),
+        ("source_ip", source_ip),
+    ):
+        if value is not None:
+            clauses.append(f"{column} = ?")
+            parameters.append(value)
+    if start_time is not None:
+        clauses.append("window_start >= ?")
+        parameters.append(start_time)
+    if end_time is not None:
+        clauses.append("window_end <= ?")
+        parameters.append(end_time)
+
+    where_clause = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    query = f"{_ALERT_SELECT} {where_clause} ORDER BY id"
+    if limit is not None:
+        query += " LIMIT ?"
+        parameters.append(limit)
+    rows = connection.execute(query, tuple(parameters)).fetchall()
+    return _alert_rows_to_dicts(rows)
+
+
+def get_alerts(connection: sqlite3.Connection) -> list[StoredAlert]:
+    """Retrieve every stored security alert in insertion order."""
+    return get_alerts_filtered(connection)
+
+
+def get_alert_by_id(
+    connection: sqlite3.Connection, alert_id: int
+) -> StoredAlert | None:
+    """Retrieve one alert by its SQLite ID."""
+    rows = connection.execute(
+        f"{_ALERT_SELECT} WHERE id = ?",
+        (alert_id,),
+    ).fetchall()
+    alerts = _alert_rows_to_dicts(rows)
+    return alerts[0] if alerts else None
+
+
+def get_alerts_by_type(
+    connection: sqlite3.Connection, alert_type: str
+) -> list[StoredAlert]:
+    """Retrieve alerts whose stored alert type exactly matches the supplied value."""
+    return get_alerts_filtered(connection, alert_type=alert_type)
+
+
+def get_alerts_by_severity(
+    connection: sqlite3.Connection, severity: str
+) -> list[StoredAlert]:
+    """Retrieve alerts by severity using case-insensitive matching."""
+    return get_alerts_filtered(connection, severity=severity)
+
+
+def get_all_alerts(connection: sqlite3.Connection) -> list[StoredAlert]:
+    """Retrieve every stored alert; retained for backward compatibility."""
+    return get_alerts(connection)
+
+
+def insert_alert_summary(
+    connection: sqlite3.Connection,
+    alert_id: int,
+    provider: str,
+    model: str,
+    summary: str,
+) -> bool:
+    """Store one summary unless that alert/provider/model combination exists."""
+    clean_summary = summary.strip()
+    if not clean_summary:
+        raise ValueError("summary must not be empty")
+
+    cursor = connection.execute(
+        """
+        INSERT OR IGNORE INTO alert_summaries
+            (alert_id, provider, model, summary)
+        VALUES (?, ?, ?, ?)
+        """,
+        (alert_id, provider, model, clean_summary),
+    )
+    connection.commit()
+    return cursor.rowcount == 1
+
+
+def _summary_row_to_dict(row: tuple[object, ...]) -> AlertSummary:
+    """Convert one SQLite summary row into a typed dictionary."""
+    return {
+        "id": row[0],
+        "alert_id": row[1],
+        "provider": row[2],
+        "model": row[3],
+        "summary": row[4],
+        "created_at": row[5],
+    }
+
+
+def get_alert_summary(
+    connection: sqlite3.Connection,
+    alert_id: int,
+    provider: str | None = None,
+    model: str | None = None,
+) -> AlertSummary | None:
+    """Retrieve a specific summary or the latest summary for an alert."""
+    if (provider is None) != (model is None):
+        raise ValueError("provider and model must be supplied together")
+
+    if provider is None:
+        row = connection.execute(
+            """
+            SELECT id, alert_id, provider, model, summary, created_at
+            FROM alert_summaries
+            WHERE alert_id = ?
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (alert_id,),
+        ).fetchone()
+    else:
+        row = connection.execute(
+            """
+            SELECT id, alert_id, provider, model, summary, created_at
+            FROM alert_summaries
+            WHERE alert_id = ? AND provider = ? AND model = ?
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (alert_id, provider, model),
+        ).fetchone()
+
+    return _summary_row_to_dict(row) if row is not None else None
+
+
+def get_alerts_without_summaries(
+    connection: sqlite3.Connection,
+    provider: str,
+    model: str,
+) -> list[StoredAlert]:
+    """Retrieve alerts lacking a summary from the selected provider and model."""
+    rows = connection.execute(
+        f"""
+        {_ALERT_SELECT}
+        WHERE NOT EXISTS (
+            SELECT 1
+            FROM alert_summaries
+            WHERE alert_summaries.alert_id = alerts.id
+              AND alert_summaries.provider = ?
+              AND alert_summaries.model = ?
+        )
+        ORDER BY alerts.id
+        """,
+        (provider, model),
+    ).fetchall()
+    return _alert_rows_to_dicts(rows)
+
+
+def get_dashboard_stats(
+    connection: sqlite3.Connection,
+    active_ip_limit: int = 5,
+) -> DashboardStats:
+    """Return aggregate event and alert counts for a dashboard."""
+    total_events = connection.execute(
+        "SELECT COUNT(*) FROM auth_events"
+    ).fetchone()[0]
+    total_alerts = connection.execute(
+        "SELECT COUNT(*) FROM alerts"
+    ).fetchone()[0]
+    alerts_by_severity = {
+        row[0]: row[1]
+        for row in connection.execute(
+            """
+            SELECT severity, COUNT(*)
+            FROM alerts
+            GROUP BY severity
+            ORDER BY severity
+            """
+        ).fetchall()
+    }
+    alerts_by_type = {
+        row[0]: row[1]
+        for row in connection.execute(
+            """
+            SELECT alert_type, COUNT(*)
+            FROM alerts
+            GROUP BY alert_type
+            ORDER BY alert_type
+            """
+        ).fetchall()
+    }
+    login_counts = {
+        row[0]: row[1]
+        for row in connection.execute(
+            """
+            SELECT event_type, COUNT(*)
+            FROM auth_events
+            WHERE event_type IN (?, ?)
+            GROUP BY event_type
+            """,
+            ("failed_password", "accepted_password"),
+        ).fetchall()
+    }
+    active_ips = [
+        {"source_ip": row[0], "event_count": row[1]}
+        for row in connection.execute(
+            """
+            SELECT ip_address, COUNT(*) AS event_count
+            FROM auth_events
+            GROUP BY ip_address
+            ORDER BY event_count DESC, ip_address
+            LIMIT ?
+            """,
+            (active_ip_limit,),
+        ).fetchall()
+    ]
+    return {
+        "total_events": total_events,
+        "total_alerts": total_alerts,
+        "alerts_by_severity": alerts_by_severity,
+        "alerts_by_type": alerts_by_type,
+        "failed_vs_successful_logins": {
+            "failed": login_counts.get("failed_password", 0),
+            "successful": login_counts.get("accepted_password", 0),
+        },
+        "most_active_source_ips": active_ips,
+    }

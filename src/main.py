@@ -13,12 +13,7 @@ from database import (
     insert_auth_events,
     open_database,
 )
-from detector import (
-    detect_invalid_user_enumeration,
-    detect_password_spraying,
-    detect_ssh_brute_force,
-    detect_successful_login_after_failures,
-)
+from detector import run_all_detections
 from parser import AuthEvent, parse_auth_log_line
 from time_utils import DEFAULT_LOG_YEAR
 
@@ -78,14 +73,7 @@ def main() -> None:
         create_auth_events_table(connection)
         create_alerts_table(connection)
         newly_stored_count = insert_auth_events(connection, parsed_events)
-        alerts_by_type = {
-            "ssh_brute_force": detect_ssh_brute_force(connection),
-            "password_spraying": detect_password_spraying(connection),
-            "successful_login_after_failures": (
-                detect_successful_login_after_failures(connection)
-            ),
-            "invalid_user_enumeration": detect_invalid_user_enumeration(connection),
-        }
+        alerts_by_type = run_all_detections(connection)
         detected_alerts = [
             alert for alerts in alerts_by_type.values() for alert in alerts
         ]
