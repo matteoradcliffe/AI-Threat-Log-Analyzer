@@ -16,6 +16,9 @@ environment-configured LLM can only explain evidence that already exists.
 - SSH brute-force, password-spraying, successful-login-after-failures, and
   invalid-user-enumeration rules with configurable windows.
 - Combined event and alert filters in the CLI, API, and browser.
+- Alert investigation workflow with open/investigating/resolved/dismissed
+  states, Analyst assignment, dispositions, immutable notes, and bulk triage.
+- Filtered CSV/JSON alert exports and dashboard queue metrics.
 - UTF-8 `.log`/`.txt` upload validation, rejected-line reasons, import history,
   optional post-import detection, and no retained uploaded file bytes.
 - Deterministic local summaries and optional evidence-constrained AI summaries.
@@ -27,8 +30,8 @@ environment-configured LLM can only explain evidence that already exists.
 - Viewer, Analyst, and Admin authorization through one centralized permission
   map.
 - Admin user/session management and secret-free audit logging.
-- Non-root Gunicorn and Nginx containers with loopback publishing and a durable
-  named SQLite volume.
+- Minimal non-root Alpine/Gunicorn and Nginx containers with loopback
+  publishing and a durable named SQLite volume.
 
 ## Architecture
 
@@ -109,8 +112,10 @@ the browser calls Flask directly. Wildcard credentialed CORS is rejected.
 | Capability | Viewer | Analyst | Admin |
 |---|:---:|:---:|:---:|
 | Dashboard, events, alerts, imports, stored explanations, knowledge search | Yes | Yes | Yes |
+| Export filtered alerts | Yes | Yes | Yes |
 | Own password and sessions | Yes | Yes | Yes |
 | Upload, detect, create summaries/enrichments, ingest bundled knowledge | No | Yes | Yes |
+| Triage, assign, disposition, and annotate alerts | No | Yes | Yes |
 | Manage users/all sessions and view audit records | No | No | Yes |
 
 The API returns `401` for missing or invalid authentication and `403` when an
@@ -122,7 +127,8 @@ authoritative. The final active Admin cannot be demoted or deactivated.
 - `/`: security totals, outcomes, severity/type distributions, active sources,
   and recent alerts
 - `/events`: IP, username, type, time, and limit filters
-- `/alerts`: filters, detector evidence, summaries, enrichment, techniques, and
+- `/alerts`: workflow filters, assignment, bulk triage, immutable notes,
+  CSV/JSON export, detector evidence, summaries, enrichment, techniques, and
   citations
 - `/imports`: authorized upload plus visible import history
 - `/account`: password change and own-session revocation
@@ -208,6 +214,7 @@ Viewer reads:
 - `GET /api/imports`, `/api/imports/<id>`, `/api/imports/<id>/errors`
 - `GET /api/knowledge/search`
 - `GET /api/alerts/<id>/enrichment`
+- `POST /api/alerts/export` (read-only data export with CSRF protection)
 
 Analyst mutations:
 
@@ -215,6 +222,9 @@ Analyst mutations:
 - `POST /api/detections/run`
 - `POST /api/alerts/<id>/summarize`
 - `POST /api/alerts/<id>/enrich`
+- `PATCH /api/alerts/<id>/workflow`
+- `PATCH /api/alerts/bulk-workflow`
+- `POST /api/alerts/<id>/notes`
 - `POST /api/knowledge/ingest`
 
 Admin:
@@ -229,8 +239,9 @@ Admin:
 
 Event filters are `ip`, `username`, `event_type`, `start_time`, `end_time`, and
 `limit`. Alert filters are `severity`, `alert_type`, `source_ip`, `start_time`,
-`end_time`, and `limit`. Audit filters are `actor`, `action`, `outcome`, and
-`limit`.
+`end_time`, and `limit`. Alert queries and exports also support `status`,
+`disposition`, and `assigned_to`. Audit filters are `actor`, `action`,
+`outcome`, and `limit`.
 
 All non-public routes require the HttpOnly cookie. Every state-changing request
 also requires the session-bound `X-CSRF-Token`. The React service keeps CSRF
@@ -313,11 +324,13 @@ npm run test:e2e
 ```
 
 External AI calls are mocked and backend tests use temporary databases.
-Version 1.0 verification on 2026-07-29 recorded 136 backend tests, 33 frontend
-tests, and 34 Playwright journeys across Chromium, Firefox, and WebKit, with two
-duplicate clean-install checks intentionally skipped. See
+The Version 1.0 verification record remains historical. The post-1.0 feature
+branch expands its regression and Playwright coverage for alert triage,
+assignment, notes, bulk actions, exports, migrations, and persistence. See
 [docs/testing.md](docs/testing.md) and
-[docs/final_validation_report.md](docs/final_validation_report.md).
+[docs/final_validation_report.md](docs/final_validation_report.md). The
+feature-lab evidence is recorded in
+[docs/milestone15_validation_report.md](docs/milestone15_validation_report.md).
 
 ## License
 

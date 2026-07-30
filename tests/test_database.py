@@ -1,6 +1,5 @@
 """Tests for normalized event storage and safe SQLite migrations."""
 
-import sqlite3
 import sys
 import tempfile
 import unittest
@@ -15,16 +14,22 @@ from database import (  # noqa: E402
     create_alert_summaries_table,
     create_alerts_table,
     create_auth_events_table,
+    get_alert_by_id,
+    get_alert_notes,
     get_alert_summary,
+    get_alerts_filtered,
     get_alerts_without_summaries,
     get_all_alerts,
     get_all_auth_events,
+    insert_alert_note,
     insert_alert_summary,
     insert_alert,
     insert_alerts,
     insert_auth_event,
     insert_auth_events,
     open_database,
+    update_alert_workflow,
+    update_alerts_workflow,
 )
 from parser import AuthEvent  # noqa: E402
 
@@ -146,6 +151,141 @@ class DatabaseTests(unittest.TestCase):
         stored = get_all_alerts(self.connection)[0]
         self.assertEqual(stored["window_start"], "2026-07-11T09:15:01")
         self.assertEqual(stored["window_end"], "2026-07-11T09:15:03")
+        self.assertEqual(stored["status"], "open")
+        self.assertIsNone(stored["disposition"])
+        self.assertIsNone(stored["assigned_to"])
+        self.assertIsNotNone(stored["updated_at"])
+        self.assertIsNone(stored["resolved_at"])
+
+    def test_workflow_update_and_filters(self) -> None:
+        create_alerts_table(self.connection)
+        insert_alert(self.connection, make_alert(11))
+        insert_alert(self.connection, make_alert(12))
+        alerts = get_all_alerts(self.connection)
+
+        updated = update_alert_workflow(
+            self.connection,
+            alerts[0]["id"],
+            status="investigating",
+            disposition="true_positive",
+            assigned_to="SOCAnalyst",
+            updated_at="2026-07-30T12:00:00Z",
+            resolved_at=None,
+        )
+
+        self.assertIsNotNone(updated)
+        assert updated is not None
+        self.assertEqual(updated["status"], "investigating")
+        self.assertEqual(updated["disposition"], "true_positive")
+        self.assertEqual(updated["assigned_to"], "SOCAnalyst")
+        self.assertEqual(updated["updated_at"], "2026-07-30T12:00:00Z")
+        self.assertEqual(
+            [alert["id"] for alert in get_alerts_filtered(
+                self.connection,
+                status="investigating",
+                disposition="true_positive",
+                assigned_to="SOCAnalyst",
+            )],
+            [alerts[0]["id"]],
+        )
+        self.assertIsNone(
+            update_alert_workflow(
+                self.connection,
+                999,
+                status="open",
+                disposition=None,
+                assigned_to=None,
+                updated_at="2026-07-30T12:01:00Z",
+                resolved_at=None,
+            )
+        )
+
+    def test_bulk_workflow_update_preserves_unspecified_fields(self) -> None:
+        create_alerts_table(self.connection)
+        insert_alert(self.connection, make_alert(11))
+        insert_alert(self.connection, make_alert(12))
+        alerts = get_all_alerts(self.connection)
+        first_id, second_id = alerts[0]["id"], alerts[1]["id"]
+        update_alert_workflow(
+            self.connection,
+            first_id,
+            status="investigating",
+            disposition="inconclusive",
+            assigned_to="SOCAnalyst",
+            updated_at="2026-07-30T12:00:00Z",
+            resolved_at=None,
+        )
+
+        updated = update_alerts_workflow(
+            self.connection,
+            [first_id, first_id, second_id],
+            status="resolved",
+            disposition=None,
+            assigned_to=None,
+            updated_at="2026-07-30T12:05:00Z",
+            resolved_at="2026-07-30T12:05:00Z",
+            update_status=True,
+            update_disposition=False,
+            update_assignment=False,
+        )
+
+        self.assertEqual([alert["id"] for alert in updated], [first_id, second_id])
+        first = get_alert_by_id(self.connection, first_id)
+        second = get_alert_by_id(self.connection, second_id)
+        assert first is not None and second is not None
+        self.assertEqual(first["status"], "resolved")
+        self.assertEqual(first["disposition"], "inconclusive")
+        self.assertEqual(first["assigned_to"], "SOCAnalyst")
+        self.assertEqual(first["resolved_at"], "2026-07-30T12:05:00Z")
+        self.assertEqual(second["status"], "resolved")
+
+        update_alerts_workflow(
+            self.connection,
+            [first_id, second_id],
+            status="dismissed",
+            disposition=None,
+            assigned_to=None,
+            updated_at="2026-07-30T12:10:00Z",
+            resolved_at="2026-07-30T12:10:00Z",
+            update_status=True,
+            update_disposition=False,
+            update_assignment=False,
+        )
+        dismissed = get_alert_by_id(self.connection, first_id)
+        assert dismissed is not None
+        self.assertEqual(dismissed["status"], "dismissed")
+        self.assertEqual(dismissed["resolved_at"], "2026-07-30T12:05:00Z")
+
+    def test_alert_notes_are_ordered_and_deleted_with_alert(self) -> None:
+        create_alerts_table(self.connection)
+        insert_alert(self.connection, make_alert())
+        alert_id = get_all_alerts(self.connection)[0]["id"]
+
+        first = insert_alert_note(
+            self.connection,
+            alert_id,
+            author_user_id=None,
+            author_username="SOCAnalyst",
+            body="First observation",
+            created_at="2026-07-30T12:00:00Z",
+        )
+        second = insert_alert_note(
+            self.connection,
+            alert_id,
+            author_user_id=None,
+            author_username="SecurityAdmin",
+            body="Decision recorded",
+            created_at="2026-07-30T12:01:00Z",
+        )
+
+        self.assertEqual(
+            [note["id"] for note in get_alert_notes(self.connection, alert_id)],
+            [first["id"], second["id"]],
+        )
+        self.assertEqual(first["body"], "First observation")
+        self.connection.execute("DELETE FROM alerts WHERE id = ?", (alert_id,))
+        self.connection.commit()
+        self.assertEqual(get_alert_notes(self.connection, alert_id), [])
 
     def test_duplicate_alert_for_same_window_is_prevented(self) -> None:
         create_alerts_table(self.connection)
@@ -186,7 +326,10 @@ class DatabaseTests(unittest.TestCase):
             ("legacy", "Legacy", "low", "192.0.2.1", 3, "Old row", "Review"),
         )
         create_alerts_table(self.connection)
-        self.assertEqual(len(get_all_alerts(self.connection)), 1)
+        migrated = get_all_alerts(self.connection)
+        self.assertEqual(len(migrated), 1)
+        self.assertEqual(migrated[0]["status"], "open")
+        self.assertEqual(migrated[0]["updated_at"], migrated[0]["created_at"])
         self.assertTrue(insert_alert(self.connection, make_alert(11)))
         self.assertTrue(insert_alert(self.connection, make_alert(12)))
 

@@ -1,7 +1,10 @@
 import type {
   Alert,
+  AlertDisposition,
   AlertEnrichment,
   AlertFilters,
+  AlertNote,
+  AlertStatus,
   AlertSummary,
   AuditEvent,
   ApiError,
@@ -314,6 +317,9 @@ async function getAlertList(filters: AlertFilters = {}): Promise<Alert[]> {
       severity: filters.severity,
       alert_type: filters.alert_type,
       source_ip: filters.source_ip,
+      status: filters.status,
+      disposition: filters.disposition,
+      assigned_to: filters.assigned_to,
       start_time: filters.start_time,
       end_time: filters.end_time,
       limit: filters.limit
@@ -328,6 +334,73 @@ export function getAlert(alertId: number): Promise<Alert> {
 export async function getAlerts(filters: AlertFilters = {}): Promise<Alert[]> {
   const alerts = await getAlertList(filters);
   return Promise.all(alerts.map((alert) => getAlert(alert.id)));
+}
+
+export interface AlertWorkflowUpdate {
+  status?: AlertStatus;
+  disposition?: AlertDisposition | null;
+  assigned_to?: string | null;
+}
+
+export function updateAlertWorkflow(
+  alertId: number,
+  update: AlertWorkflowUpdate
+): Promise<Alert> {
+  return requestData(`/api/alerts/${alertId}/workflow`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(update)
+  });
+}
+
+export function updateAlertsWorkflow(
+  alertIds: number[],
+  update: AlertWorkflowUpdate
+): Promise<Alert[]> {
+  return requestData("/api/alerts/bulk-workflow", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ alert_ids: alertIds, ...update })
+  });
+}
+
+export function addAlertNote(alertId: number, body: string): Promise<AlertNote> {
+  return requestData(`/api/alerts/${alertId}/notes`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ body })
+  });
+}
+
+export async function exportAlerts(
+  filters: AlertFilters,
+  format: "csv" | "json"
+): Promise<Blob> {
+  const body: Record<string, string | number> = { format };
+  Object.entries(filters).forEach(([key, value]) => {
+    if (key !== "limit" && value !== undefined && value !== "") {
+      body[key] = value;
+    }
+  });
+  const headers = new Headers({ "Content-Type": "application/json" });
+  headers.set("X-CSRF-Token", await ensureCsrf());
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/api/alerts/export`, {
+      method: "POST",
+      headers,
+      credentials: "include",
+      body: JSON.stringify(body)
+    });
+  } catch {
+    throw new ApiRequestError(
+      "API unavailable. Start the Flask service and try again."
+    );
+  }
+  if (!response.ok) {
+    await parseResponse<never>(response);
+  }
+  return response.blob();
 }
 
 export function runDetections(): Promise<DetectionResult> {

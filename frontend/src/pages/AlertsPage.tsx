@@ -12,18 +12,29 @@ import { AlertDetailsDialog } from "../components/AlertDetailsDialog";
 import { PageFeedback } from "../components/PageFeedback";
 import { SeverityBadge } from "../components/SeverityBadge";
 import {
+  addAlertNote,
+  exportAlerts,
   generateEnrichment,
   generateSummary,
   getAlert,
   getAlerts,
   getErrorMessage,
+  updateAlertsWorkflow,
+  updateAlertWorkflow,
 } from "../services/api";
-import type { Alert, AlertFilters, NotificationMessage } from "../types";
+import type {
+  Alert,
+  AlertDisposition,
+  AlertFilters,
+  AlertStatus,
+  NotificationMessage
+} from "../types";
 import { formatDate, formatLabel, normalizeDateTimeInput } from "../utils/format";
 
 interface AlertsPageProps {
   refreshToken: number;
   canGenerate: boolean;
+  canTriage: boolean;
   onNotify: (notification: NotificationMessage) => void;
 }
 
@@ -31,6 +42,9 @@ const EMPTY_FILTERS: AlertFilters = {
   severity: "",
   alert_type: "",
   source_ip: "",
+  status: "",
+  disposition: "",
+  assigned_to: "",
   start_time: "",
   end_time: "",
   limit: 100,
@@ -39,6 +53,7 @@ const EMPTY_FILTERS: AlertFilters = {
 export function AlertsPage({
   refreshToken,
   canGenerate,
+  canTriage,
   onNotify
 }: AlertsPageProps) {
   const [draftFilters, setDraftFilters] = useState<AlertFilters>(EMPTY_FILTERS);
@@ -49,6 +64,13 @@ export function AlertsPage({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [validationError, setValidationError] = useState("");
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [bulkStatus, setBulkStatus] = useState<AlertStatus>("investigating");
+  const [bulkDisposition, setBulkDisposition] = useState<
+    AlertDisposition | ""
+  >("");
+  const [bulkAssignee, setBulkAssignee] = useState("");
+  const [bulkBusy, setBulkBusy] = useState(false);
   const requestSerial = useRef(0);
 
   const loadAlerts = useCallback(async () => {
@@ -57,7 +79,10 @@ export function AlertsPage({
     setError("");
     try {
       const result = await getAlerts(filters);
-      if (serial === requestSerial.current) setAlerts(result);
+      if (serial === requestSerial.current) {
+        setAlerts(result);
+        setSelectedIds(new Set());
+      }
     } catch (requestError) {
       if (serial === requestSerial.current) {
         setError(getErrorMessage(requestError));
@@ -83,6 +108,9 @@ export function AlertsPage({
         alert.source_ip,
         alert.username ?? "",
         alert.severity,
+        alert.status,
+        alert.disposition ?? "",
+        alert.assigned_to ?? "",
         String(alert.id),
       ].some((value) => value.toLowerCase().includes(query)),
     );
@@ -118,6 +146,121 @@ export function AlertsPage({
       event.preventDefault();
       setSelectedAlert(alert);
     }
+  }
+
+  function toggleSelection(alertId: number) {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (next.has(alertId)) next.delete(alertId);
+      else next.add(alertId);
+      return next;
+    });
+  }
+
+  function toggleAllVisible() {
+    setSelectedIds((current) => {
+      const visibleIds = visibleAlerts.map((alert) => alert.id);
+      const allSelected = visibleIds.every((id) => current.has(id));
+      const next = new Set(current);
+      visibleIds.forEach((id) => {
+        if (allSelected) next.delete(id);
+        else next.add(id);
+      });
+      return next;
+    });
+  }
+
+  async function applyBulkWorkflow() {
+    if (!selectedIds.size) return;
+    setBulkBusy(true);
+    try {
+      const updated = await updateAlertsWorkflow(Array.from(selectedIds), {
+        status: bulkStatus,
+        disposition: bulkDisposition || null,
+        assigned_to: bulkAssignee.trim() || null
+      });
+      const updatedById = new Map(updated.map((alert) => [alert.id, alert]));
+      setAlerts((current) =>
+        current.map((alert) => {
+          const updatedAlert = updatedById.get(alert.id);
+          return updatedAlert ? { ...alert, ...updatedAlert } : alert;
+        })
+      );
+      setSelectedIds(new Set());
+      onNotify({
+        id: Date.now(),
+        type: "success",
+        message: `${updated.length} alert${updated.length === 1 ? "" : "s"} updated.`
+      });
+    } catch (requestError) {
+      onNotify({
+        id: Date.now(),
+        type: "error",
+        message: getErrorMessage(requestError)
+      });
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  async function downloadExport(format: "csv" | "json") {
+    try {
+      const blob = await exportAlerts(filters, format);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `alerts.${format}`;
+      link.hidden = true;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 0);
+      onNotify({
+        id: Date.now(),
+        type: "success",
+        message: `Alert ${format.toUpperCase()} export created.`
+      });
+    } catch (requestError) {
+      onNotify({
+        id: Date.now(),
+        type: "error",
+        message: getErrorMessage(requestError)
+      });
+    }
+  }
+
+  async function handleWorkflow(
+    alert: Alert,
+    update: {
+      status?: AlertStatus;
+      disposition?: AlertDisposition | null;
+      assigned_to?: string | null;
+    }
+  ): Promise<Alert> {
+    await updateAlertWorkflow(alert.id, update);
+    const refreshed = await getAlert(alert.id);
+    setAlerts((current) =>
+      current.map((item) => (item.id === alert.id ? refreshed : item))
+    );
+    setSelectedAlert(refreshed);
+    onNotify({
+      id: Date.now(),
+      type: "success",
+      message: `Alert #${alert.id} workflow updated.`
+    });
+    return refreshed;
+  }
+
+  async function handleNote(alert: Alert, body: string): Promise<Alert> {
+    await addAlertNote(alert.id, body);
+    const refreshed = await getAlert(alert.id);
+    setSelectedAlert(refreshed);
+    onNotify({
+      id: Date.now(),
+      type: "success",
+      message: `Note added to alert #${alert.id}.`
+    });
+    return refreshed;
   }
 
   async function handleSummary(alert: Alert, useAi: boolean): Promise<Alert> {
@@ -233,6 +376,56 @@ export function AlertsPage({
           />
         </label>
         <label>
+          <span>Workflow status</span>
+          <select
+            value={draftFilters.status}
+            onChange={(event) =>
+              setDraftFilters((current) => ({
+                ...current,
+                status: event.target.value
+              }))
+            }
+          >
+            <option value="">All statuses</option>
+            <option value="open">Open</option>
+            <option value="investigating">Investigating</option>
+            <option value="resolved">Resolved</option>
+            <option value="dismissed">Dismissed</option>
+          </select>
+        </label>
+        <label>
+          <span>Disposition</span>
+          <select
+            value={draftFilters.disposition}
+            onChange={(event) =>
+              setDraftFilters((current) => ({
+                ...current,
+                disposition: event.target.value
+              }))
+            }
+          >
+            <option value="">All dispositions</option>
+            <option value="true_positive">True positive</option>
+            <option value="false_positive">False positive</option>
+            <option value="benign">Benign</option>
+            <option value="duplicate">Duplicate</option>
+            <option value="inconclusive">Inconclusive</option>
+          </select>
+        </label>
+        <label>
+          <span>Assigned analyst</span>
+          <input
+            value={draftFilters.assigned_to}
+            onChange={(event) =>
+              setDraftFilters((current) => ({
+                ...current,
+                assigned_to: event.target.value
+              }))
+            }
+            placeholder="analyst username"
+          />
+        </label>
+        <label>
           <span>Start time</span>
           <input
             type="datetime-local"
@@ -267,6 +460,70 @@ export function AlertsPage({
         )}
       </form>
 
+      <div className="queue-actions">
+        <div>
+          <button
+            className="button button-secondary"
+            type="button"
+            onClick={() => void downloadExport("csv")}
+          >
+            Export CSV
+          </button>
+          <button
+            className="button button-secondary"
+            type="button"
+            onClick={() => void downloadExport("json")}
+          >
+            Export JSON
+          </button>
+        </div>
+        {canTriage && (
+          <div className="bulk-triage" aria-label="Bulk alert triage">
+            <strong>{selectedIds.size} selected</strong>
+            <select
+              aria-label="Bulk status"
+              value={bulkStatus}
+              onChange={(event) =>
+                setBulkStatus(event.target.value as AlertStatus)
+              }
+            >
+              <option value="open">Open</option>
+              <option value="investigating">Investigating</option>
+              <option value="resolved">Resolved</option>
+              <option value="dismissed">Dismissed</option>
+            </select>
+            <select
+              aria-label="Bulk disposition"
+              value={bulkDisposition}
+              onChange={(event) =>
+                setBulkDisposition(event.target.value as AlertDisposition | "")
+              }
+            >
+              <option value="">No disposition</option>
+              <option value="true_positive">True positive</option>
+              <option value="false_positive">False positive</option>
+              <option value="benign">Benign</option>
+              <option value="duplicate">Duplicate</option>
+              <option value="inconclusive">Inconclusive</option>
+            </select>
+            <input
+              aria-label="Bulk assignee"
+              value={bulkAssignee}
+              onChange={(event) => setBulkAssignee(event.target.value)}
+              placeholder="Assignee or blank"
+            />
+            <button
+              className="button button-primary"
+              type="button"
+              disabled={!selectedIds.size || bulkBusy}
+              onClick={() => void applyBulkWorkflow()}
+            >
+              {bulkBusy ? "Updating…" : "Apply triage"}
+            </button>
+          </div>
+        )}
+      </div>
+
       {loading || error ? (
         <PageFeedback loading={loading} error={error} onRetry={() => void loadAlerts()} />
       ) : visibleAlerts.length === 0 ? (
@@ -281,11 +538,26 @@ export function AlertsPage({
             <table>
               <thead>
                 <tr>
+                  {canTriage && (
+                    <th>
+                      <input
+                        type="checkbox"
+                        aria-label="Select all visible alerts"
+                        checked={
+                          visibleAlerts.length > 0 &&
+                          visibleAlerts.every((alert) => selectedIds.has(alert.id))
+                        }
+                        onChange={toggleAllVisible}
+                      />
+                    </th>
+                  )}
                   <th>ID</th>
                   <th>Alert type</th>
                   <th>Severity</th>
                   <th>Source IP</th>
                   <th>Events</th>
+                  <th>Status</th>
+                  <th>Assigned</th>
                   <th>Window start</th>
                   <th>Window end</th>
                   <th>Summary</th>
@@ -301,6 +573,16 @@ export function AlertsPage({
                     onKeyDown={(event) => openFromKeyboard(event, alert)}
                     aria-label={`Open alert ${alert.id}`}
                   >
+                    {canTriage && (
+                      <td onClick={(event) => event.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          aria-label={`Select alert ${alert.id}`}
+                          checked={selectedIds.has(alert.id)}
+                          onChange={() => toggleSelection(alert.id)}
+                        />
+                      </td>
+                    )}
                     <td>#{alert.id}</td>
                     <td className="primary-cell">{formatLabel(alert.alert_type)}</td>
                     <td>
@@ -308,6 +590,12 @@ export function AlertsPage({
                     </td>
                     <td className="mono">{alert.source_ip}</td>
                     <td>{alert.event_count}</td>
+                    <td>
+                      <span className={`workflow-status status-${alert.status}`}>
+                        {formatLabel(alert.status)}
+                      </span>
+                    </td>
+                    <td>{alert.assigned_to || "Unassigned"}</td>
                     <td>{formatDate(alert.window_start)}</td>
                     <td>{formatDate(alert.window_end)}</td>
                     <td>
@@ -331,9 +619,12 @@ export function AlertsPage({
         <AlertDetailsDialog
           alert={selectedAlert}
           canGenerate={canGenerate}
+          canTriage={canTriage}
           onClose={() => setSelectedAlert(null)}
           onGenerateSummary={handleSummary}
           onGenerateEnrichment={handleEnrichment}
+          onUpdateWorkflow={handleWorkflow}
+          onAddNote={handleNote}
         />
       )}
     </section>

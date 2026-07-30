@@ -17,14 +17,12 @@ sys.path.insert(0, str(SRC_DIRECTORY))
 
 from api import create_app  # noqa: E402
 from auth import (  # noqa: E402
-    AuthConfig,
     format_utc,
     hash_password,
     hash_token,
     load_auth_config,
     normalize_username,
     public_user,
-    resolve_session,
     sanitize_audit_metadata,
     utc_now,
     validate_password,
@@ -136,6 +134,7 @@ class AuthenticationTests(unittest.TestCase):
         self.assertNotIn("password_hash", public)
         self.assertNotIn("failed_login_count", public)
         self.assertIn("manage_users", public["permissions"])
+        self.assertIn("triage_alerts", public["permissions"])
 
         with self.assertRaisesRegex(ValueError, "MIN_PASSWORD_LENGTH"):
             load_auth_config(
@@ -297,6 +296,22 @@ class AuthenticationTests(unittest.TestCase):
             ).status_code,
             200,
         )
+        self.assertEqual(
+            viewer.patch(
+                "/api/alerts/1/workflow",
+                json={"status": "investigating"},
+                headers={"X-CSRF-Token": viewer_csrf},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            analyst.patch(
+                "/api/alerts/1/workflow",
+                json={"status": "investigating"},
+                headers={"X-CSRF-Token": analyst_csrf},
+            ).status_code,
+            404,
+        )
         self.assertEqual(analyst.get("/api/users").status_code, 403)
 
     def test_admin_management_reset_revocation_and_safe_responses(self) -> None:
@@ -359,6 +374,7 @@ class AuthenticationTests(unittest.TestCase):
             admin_sessions = get_auth_sessions_for_user(
                 connection, int(self.admin["id"])
             )
+        self.assertGreaterEqual(len(viewer_sessions), 1)
         admin_session_id = admin_sessions[0]["id"]
         self.assertEqual(
             viewer_client.delete(

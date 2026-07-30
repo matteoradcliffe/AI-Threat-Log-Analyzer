@@ -136,6 +136,12 @@ export function DashboardPage({
           tone="warning"
         />
         <MetricCard
+          label="Unassigned alerts"
+          value={stats.unassigned_alerts}
+          detail="Open queue without an owner"
+          tone="warning"
+        />
+        <MetricCard
           label="Successful logins"
           value={stats.failed_vs_successful_logins.successful}
           detail="Accepted password events"
@@ -163,6 +169,16 @@ export function DashboardPage({
             </div>
           </div>
           <BarGroup values={stats.alerts_by_type} colorMode="type" />
+        </article>
+
+        <article className="panel chart-panel">
+          <div className="section-heading">
+            <div>
+              <span className="page-eyebrow">Analyst workflow</span>
+              <h2>Alerts by status</h2>
+            </div>
+          </div>
+          <BarGroup values={stats.alerts_by_status} colorMode="type" />
         </article>
 
         <article className="panel active-sources">
@@ -221,6 +237,8 @@ export function DashboardPage({
                   <th>Finding</th>
                   <th>Source IP</th>
                   <th>Events</th>
+                  <th>Status</th>
+                  <th>Assigned</th>
                   <th>Window end</th>
                 </tr>
               </thead>
@@ -235,6 +253,8 @@ export function DashboardPage({
                     </td>
                     <td className="mono">{alert.source_ip}</td>
                     <td>{alert.event_count}</td>
+                    <td>{formatLabel(alert.status)}</td>
+                    <td>{alert.assigned_to || "Unassigned"}</td>
                     <td>{formatDate(alert.window_end)}</td>
                   </tr>
                 ))}

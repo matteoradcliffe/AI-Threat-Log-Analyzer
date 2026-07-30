@@ -20,6 +20,12 @@ completed functionality is not listed as future work.
 | 13 | Stabilize, cross-browser test, and document the release candidate | Complete |
 | 14 | Add authentication, RBAC, secure sessions, CSRF, user management, and audit logging | Complete |
 
+## Post-1.0 feature lab
+
+| Milestone | Delivered scope | Status |
+|---:|---|---|
+| 15 | Add alert status/disposition, Analyst assignment, immutable notes, single/bulk triage, queue metrics and filters, CSV/JSON export, audit coverage, compatibility migrations, and a vulnerability-free minimal backend image | Complete on `codex/post-v1-feature-lab` |
+
 ## Implemented end-to-end flow
 
 1. A manually created account signs in through a CSRF-protected login flow.
@@ -32,8 +38,11 @@ completed functionality is not listed as future work.
 6. Viewer, Analyst, and Admin interfaces read through reusable database queries.
 7. Authorized Analysts can create deterministic summaries/enrichment or
    explicitly invoke an environment-configured evidence-only LLM.
-8. Authentication, administration, imports, detections, explanations, and
-   knowledge ingestion produce bounded secret-free audit records.
+8. Authorized Analysts assign and triage alerts, record immutable notes, and
+   export the filtered queue without changing detector evidence.
+9. Authentication, administration, imports, detections, triage, exports,
+   explanations, and knowledge ingestion produce bounded secret-free audit
+   records.
 
 ## Version 1.0 boundaries
 
@@ -53,6 +62,6 @@ completed functionality is not listed as future work.
 
 Possible post-1.0 work includes explicitly tested additional parsers,
 PostgreSQL/async jobs, an external identity provider, TLS deployment guidance,
-semantic retrieval with corpus governance, retention/export policy, and
-operational observability. None is part of Version 1.0 and no Milestone 15 was
-started.
+semantic retrieval with corpus governance, data-retention policy, and
+operational observability. None is part of the tagged Version 1.0 baseline;
+Milestone 15 remains isolated on its post-1.0 feature branch.

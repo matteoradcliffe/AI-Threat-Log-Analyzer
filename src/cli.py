@@ -855,7 +855,7 @@ def _run_users_command(
         if command == "set-role":
             role = validate_role(arguments.role)
             _ensure_cli_admin_change_safe(connection, user, next_role=role)
-            updated = update_user_profile(
+            update_user_profile(
                 connection, int(user["id"]), role=role, now=now
             )
             _cli_audit(

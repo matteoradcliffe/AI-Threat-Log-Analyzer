@@ -27,6 +27,7 @@ export const currentUserFixture: CurrentUser = {
     "manage_own_account",
     "upload_logs",
     "run_detections",
+    "triage_alerts",
     "generate_summaries",
     "generate_enrichments",
     "manage_users",
@@ -126,8 +127,14 @@ export const alertFixture: Alert = {
   description: "Eight failed password events were observed in four minutes.",
   recommendation: "Review the source IP and affected account activity.",
   created_at: "2026-07-29T13:05:00",
+  status: "open",
+  disposition: null,
+  assigned_to: null,
+  updated_at: "2026-07-29T13:05:00",
+  resolved_at: null,
   summary: null,
   enrichment: null,
+  notes: [],
 };
 
 export const eventFixture: AuthEvent = {
@@ -146,6 +153,8 @@ export const statsFixture: DashboardStats = {
   total_alerts: 7,
   alerts_by_severity: { high: 3, medium: 4 },
   alerts_by_type: { ssh_brute_force: 3, password_spraying: 4 },
+  alerts_by_status: { open: 5, investigating: 2 },
+  unassigned_alerts: 4,
   failed_vs_successful_logins: { failed: 36, successful: 6 },
   most_active_source_ips: [
     { source_ip: "192.0.2.10", event_count: 18 },

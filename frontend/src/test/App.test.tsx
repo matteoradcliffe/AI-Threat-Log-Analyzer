@@ -53,6 +53,10 @@ const apiMocks = vi.hoisted(() => ({
   getEvent: vi.fn(),
   getAlerts: vi.fn(),
   getAlert: vi.fn(),
+  updateAlertWorkflow: vi.fn(),
+  updateAlertsWorkflow: vi.fn(),
+  addAlertNote: vi.fn(),
+  exportAlerts: vi.fn(),
   runDetections: vi.fn(),
   generateSummary: vi.fn(),
   generateEnrichment: vi.fn(),
@@ -94,6 +98,17 @@ beforeEach(() => {
   apiMocks.getStats.mockResolvedValue(statsFixture);
   apiMocks.getAlerts.mockResolvedValue([alertFixture]);
   apiMocks.getAlert.mockResolvedValue(alertFixture);
+  apiMocks.updateAlertWorkflow.mockResolvedValue(alertFixture);
+  apiMocks.updateAlertsWorkflow.mockResolvedValue([alertFixture]);
+  apiMocks.addAlertNote.mockResolvedValue({
+    id: 1,
+    alert_id: 1,
+    author_user_id: 1,
+    author_username: "admin",
+    body: "Investigated",
+    created_at: "2026-07-30T12:00:00Z"
+  });
+  apiMocks.exportAlerts.mockResolvedValue(new Blob(["id,status\n1,open\n"]));
   apiMocks.getEvents.mockResolvedValue([eventFixture]);
   apiMocks.runDetections.mockResolvedValue({
     detected_count: 4,
@@ -198,6 +213,88 @@ describe("alert investigations", () => {
     expect(
       within(dialog).getByText(/No enrichment has been generated/)
     ).toBeInTheDocument();
+  });
+
+  it("updates workflow, assigns an analyst, and adds an immutable note", async () => {
+    const user = userEvent.setup();
+    const updatedAlert = {
+      ...alertFixture,
+      status: "resolved" as const,
+      disposition: "true_positive" as const,
+      assigned_to: "soc-analyst",
+      resolved_at: "2026-07-30T12:00:00Z",
+      notes: [
+        {
+          id: 4,
+          alert_id: 1,
+          author_user_id: 1,
+          author_username: "admin",
+          body: "Confirmed against the firewall logs.",
+          created_at: "2026-07-30T12:01:00Z"
+        }
+      ]
+    };
+    apiMocks.getAlert.mockResolvedValue(updatedAlert);
+    await renderAuthenticatedApp();
+    await user.click(screen.getByRole("button", { name: "Alerts" }));
+    await user.click(
+      await screen.findByRole("row", { name: "Open alert 1" })
+    );
+
+    const dialog = screen.getByRole("dialog", {
+      name: "Possible SSH brute force"
+    });
+    await user.selectOptions(within(dialog).getByLabelText("Status"), "resolved");
+    await user.selectOptions(
+      within(dialog).getByLabelText("Disposition"),
+      "true_positive"
+    );
+    await user.type(
+      within(dialog).getByLabelText("Assign to username"),
+      "soc-analyst"
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Save workflow" }));
+
+    expect(apiMocks.updateAlertWorkflow).toHaveBeenCalledWith(1, {
+      status: "resolved",
+      disposition: "true_positive",
+      assigned_to: "soc-analyst"
+    });
+    expect(
+      await within(dialog).findByText("Confirmed against the firewall logs.")
+    ).toBeInTheDocument();
+
+    await user.type(
+      within(dialog).getByLabelText("Add an immutable note"),
+      "Confirmed against the firewall logs."
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Add note" }));
+    expect(apiMocks.addAlertNote).toHaveBeenCalledWith(
+      1,
+      "Confirmed against the firewall logs."
+    );
+  });
+
+  it("bulk-triages selected alerts", async () => {
+    const user = userEvent.setup();
+    const updated = {
+      ...alertFixture,
+      status: "investigating" as const,
+      assigned_to: "soc-analyst"
+    };
+    apiMocks.updateAlertsWorkflow.mockResolvedValue([updated]);
+    await renderAuthenticatedApp();
+    await user.click(screen.getByRole("button", { name: "Alerts" }));
+    await user.click(await screen.findByLabelText("Select alert 1"));
+    await user.type(screen.getByLabelText("Bulk assignee"), "soc-analyst");
+    await user.click(screen.getByRole("button", { name: "Apply triage" }));
+
+    expect(apiMocks.updateAlertsWorkflow).toHaveBeenCalledWith([1], {
+      status: "investigating",
+      disposition: null,
+      assigned_to: "soc-analyst"
+    });
+    expect(await screen.findByText("1 alert updated.")).toBeInTheDocument();
   });
 
   it("opens from the keyboard, traps focus, and restores the alert row", async () => {

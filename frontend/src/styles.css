@@ -618,6 +618,80 @@ td {
   justify-content: flex-end;
 }
 
+.queue-actions,
+.queue-actions > div,
+.bulk-triage {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.queue-actions {
+  justify-content: space-between;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: rgba(16, 23, 37, 0.72);
+}
+
+.bulk-triage {
+  justify-content: flex-end;
+}
+
+.bulk-triage strong {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.bulk-triage input,
+.bulk-triage select,
+.triage-form input,
+.triage-form select,
+.note-composer textarea {
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--text);
+  background: #0b1220;
+}
+
+.workflow-status {
+  display: inline-flex;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 0.69rem;
+  font-weight: 800;
+  text-transform: capitalize;
+  white-space: nowrap;
+}
+
+.status-open {
+  border-color: rgba(255, 107, 122, 0.38);
+  color: #ff96a1;
+  background: rgba(255, 107, 122, 0.1);
+}
+
+.status-investigating {
+  border-color: rgba(246, 185, 75, 0.35);
+  color: var(--amber);
+  background: rgba(246, 185, 75, 0.09);
+}
+
+.status-resolved {
+  border-color: rgba(91, 212, 155, 0.34);
+  color: var(--green);
+  background: rgba(91, 212, 155, 0.09);
+}
+
+.status-dismissed {
+  border-color: rgba(103, 152, 255, 0.34);
+  color: #90b4ff;
+  background: rgba(103, 152, 255, 0.09);
+}
+
 .form-error {
   grid-column: 1 / -1;
   margin: 0;
@@ -799,6 +873,73 @@ td {
 .summary-panel {
   display: grid;
   gap: 16px;
+}
+
+.triage-form {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 12px;
+}
+
+.triage-form label,
+.note-composer label {
+  display: grid;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.notes-panel {
+  display: grid;
+  gap: 12px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.notes-panel h4 {
+  margin: 0;
+  font-size: 0.83rem;
+}
+
+.notes-list {
+  display: grid;
+  gap: 9px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notes-list li {
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(4, 9, 16, 0.28);
+}
+
+.notes-list p {
+  margin: 0 0 6px;
+  color: #c7d2e4;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.notes-list span {
+  color: var(--muted);
+  font-size: 0.7rem;
+}
+
+.note-composer {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: end;
+  gap: 10px;
+}
+
+.note-composer textarea {
+  min-height: 86px;
+  resize: vertical;
 }
 
 .summary-actions {
@@ -1473,6 +1614,10 @@ td code {
 }
 
 @media (max-width: 1050px) {
+  .triage-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .admin-create form {
     grid-template-columns: repeat(2, minmax(160px, 1fr));
   }
@@ -1490,6 +1635,27 @@ td code {
 }
 
 @media (max-width: 640px) {
+  .queue-actions,
+  .queue-actions > div,
+  .bulk-triage,
+  .triage-form,
+  .note-composer {
+    width: 100%;
+    align-items: stretch;
+    grid-template-columns: 1fr;
+  }
+
+  .queue-actions > div,
+  .bulk-triage {
+    flex-direction: column;
+  }
+
+  .queue-actions button,
+  .queue-actions input,
+  .queue-actions select {
+    width: 100%;
+  }
+
   .login-card {
     padding: 22px;
   }

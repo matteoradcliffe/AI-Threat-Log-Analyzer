@@ -1,4 +1,4 @@
-FROM python:3.13.14-slim-bookworm
+FROM python:3.13.14-alpine3.24
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -7,8 +7,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-RUN groupadd --system analyzer \
-    && useradd --system --gid analyzer --home-dir /app analyzer
+RUN addgroup --system analyzer \
+    && adduser --system --ingroup analyzer --home /app analyzer
 
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt

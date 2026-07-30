@@ -4,11 +4,11 @@
 
 | Layer | Command | Coverage |
 |---|---|---|
-| Backend | `python -m unittest discover -s tests -v` | parser, migrations, query parameterization, rules, summaries, RAG, uploads, auth/RBAC/CSRF/sessions/audit/CLI/API |
+| Backend | `python -m unittest discover -s tests -v` | parser, migrations, query parameterization, rules, summaries, RAG, uploads, alert triage/notes/export, auth/RBAC/CSRF/sessions/audit/CLI/API |
 | Python syntax/deps | `python -m compileall src tests`; `python -m pip check` | imports/bytecode and requirement consistency |
-| Frontend | `npm test -- --run` | investigation UI, login/logout/expiry, roles, hidden actions, account/users/audit, XSS rendering, centralized CSRF/401/403, storage boundary, keyboard behavior |
+| Frontend | `npm test -- --run` | investigation UI, alert workflow/bulk triage/notes, login/logout/expiry, roles, hidden actions, account/users/audit, XSS rendering, centralized CSRF/401/403, storage boundary, keyboard behavior |
 | Build/deps | `npm run build`; `npm audit` | TypeScript/Vite production bundle and locked dependency audit |
-| Browser | `npm run test:e2e` | Chromium, Firefox, WebKit real-cookie auth/RBAC journeys |
+| Browser | `npm run test:e2e` | Chromium, Firefox, WebKit real-cookie auth/RBAC, triage, assignment, notes, export, and persistence journeys |
 | Containers | `docker compose config`; `docker compose build`; `docker compose up -d`; `docker compose ps` | production images, proxy, health, non-root runtime, volume |
 
 External AI calls are mocked. Backend tests use temporary SQLite files. Browser
@@ -47,8 +47,8 @@ Backend regression coverage includes:
 Frontend/browser coverage includes login success/failure, protected return
 paths, logout invalidation, session expiration, role navigation/actions,
 Admin user/audit tools, password/session workflows, CSRF rejection, lockout,
-responsive widths, focus behavior, inert XSS strings, and no auth writes to
-browser storage.
+responsive widths, focus behavior, inert XSS strings, triage persistence,
+filtered exports, and no auth writes to browser storage.
 
 ## Isolated Docker release procedure
 

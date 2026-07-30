@@ -118,6 +118,23 @@ export interface AlertEnrichment {
   created?: boolean;
 }
 
+export type AlertStatus = "open" | "investigating" | "resolved" | "dismissed";
+export type AlertDisposition =
+  | "true_positive"
+  | "false_positive"
+  | "benign"
+  | "duplicate"
+  | "inconclusive";
+
+export interface AlertNote {
+  id: number;
+  alert_id: number;
+  author_user_id: number | null;
+  author_username: string;
+  body: string;
+  created_at: string;
+}
+
 export interface Alert {
   id: number;
   alert_type:
@@ -137,8 +154,14 @@ export interface Alert {
   description: string;
   recommendation: string;
   created_at: string;
+  status: AlertStatus;
+  disposition: AlertDisposition | null;
+  assigned_to: string | null;
+  updated_at: string;
+  resolved_at: string | null;
   summary?: AlertSummary | null;
   enrichment?: AlertEnrichment | null;
+  notes?: AlertNote[];
 }
 
 export interface DashboardStats {
@@ -146,6 +169,8 @@ export interface DashboardStats {
   total_alerts: number;
   alerts_by_severity: Record<string, number>;
   alerts_by_type: Record<string, number>;
+  alerts_by_status: Record<string, number>;
+  unassigned_alerts: number;
   failed_vs_successful_logins: {
     failed: number;
     successful: number;
@@ -202,6 +227,9 @@ export interface AlertFilters {
   severity?: string;
   alert_type?: string;
   source_ip?: string;
+  status?: string;
+  disposition?: string;
+  assigned_to?: string;
   start_time?: string;
   end_time?: string;
   limit?: number;

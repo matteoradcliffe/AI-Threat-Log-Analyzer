@@ -1,6 +1,9 @@
 """Flask REST API for threat-log events, alerts, detections, and summaries."""
 
 import ipaddress
+import csv
+import io
+import json
 import logging
 import os
 import secrets
@@ -38,6 +41,7 @@ from database import (
     create_log_import_tables,
     get_alert_by_id,
     get_alert_enrichment,
+    get_alert_notes,
     get_alert_summary,
     get_alerts_filtered,
     get_dashboard_stats,
@@ -54,6 +58,7 @@ from database import (
     get_user_by_normalized_username,
     get_users,
     insert_audit_event,
+    insert_alert_note,
     insert_user,
     insert_alert_summary,
     insert_alerts,
@@ -62,6 +67,8 @@ from database import (
     revoke_auth_session,
     revoke_user_sessions,
     set_user_active,
+    update_alert_workflow,
+    update_alerts_workflow,
     update_session_csrf_hash,
     update_user_password,
     update_user_profile,
@@ -121,6 +128,14 @@ ALERT_TYPES = {
     "invalid_user_enumeration",
 }
 SEVERITIES = {"medium", "high", "critical"}
+ALERT_STATUSES = {"open", "investigating", "resolved", "dismissed"}
+ALERT_DISPOSITIONS = {
+    "true_positive",
+    "false_positive",
+    "benign",
+    "duplicate",
+    "inconclusive",
+}
 IMPORT_STATUSES = {"processing", "completed", "failed"}
 MAX_LIMIT = 1000
 TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%S"
@@ -412,9 +427,93 @@ def _alert_with_summary(
     alert: StoredAlert,
     summary: AlertSummary | None,
     enrichment: AlertEnrichment | None = None,
+    notes: list[dict[str, object]] | None = None,
 ) -> dict[str, Any]:
     """Build one alert-detail response with stored analyst context."""
-    return {**alert, "summary": summary, "enrichment": enrichment}
+    return {
+        **alert,
+        "summary": summary,
+        "enrichment": enrichment,
+        "notes": notes or [],
+    }
+
+
+def _workflow_value(
+    body: dict[str, object],
+    name: str,
+    supported: set[str],
+) -> str | None:
+    """Validate one optional nullable workflow enum from JSON."""
+    if name not in body:
+        return None
+    value = body[name]
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise RequestValidationError(f"{name} must be text or null")
+    normalized = value.strip().lower()
+    if normalized not in supported:
+        raise RequestValidationError(
+            f"Unsupported {name}. Supported values: {', '.join(sorted(supported))}"
+        )
+    return normalized
+
+
+def _spreadsheet_safe_value(value: object) -> object:
+    """Prevent exported text from being interpreted as a spreadsheet formula."""
+    if isinstance(value, str) and value.lstrip().startswith(
+        ("=", "+", "-", "@", "\t")
+    ):
+        return f"'{value}"
+    return value
+
+
+def _alert_export_response(
+    alerts: list[StoredAlert], export_format: str
+) -> Response:
+    """Build a downloadable CSV or JSON alert export."""
+    fields = [
+        "id",
+        "alert_type",
+        "severity",
+        "status",
+        "disposition",
+        "assigned_to",
+        "source_ip",
+        "username",
+        "event_count",
+        "window_start",
+        "window_end",
+        "created_at",
+        "updated_at",
+        "resolved_at",
+        "description",
+        "recommendation",
+    ]
+    if export_format == "json":
+        response = Response(
+            json.dumps(alerts, indent=2),
+            content_type="application/json; charset=utf-8",
+        )
+        filename = "alerts.json"
+    else:
+        output = io.StringIO(newline="")
+        writer = csv.DictWriter(output, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(
+            {
+                field: _spreadsheet_safe_value(value)
+                for field, value in alert.items()
+            }
+            for alert in alerts
+        )
+        response = Response(
+            output.getvalue(),
+            content_type="text/csv; charset=utf-8",
+        )
+        filename = "alerts.csv"
+    response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return response
 
 
 def _configure_cors(app: Flask) -> None:
@@ -1160,6 +1259,9 @@ def create_app(database_path: str | Path | None = None) -> Flask:
                 "severity",
                 "alert_type",
                 "source_ip",
+                "status",
+                "disposition",
+                "assigned_to",
                 "start_time",
                 "end_time",
                 "limit",
@@ -1175,6 +1277,15 @@ def create_app(database_path: str | Path | None = None) -> Flask:
             ALERT_TYPE_ALIASES,
         )
         source_ip = _validate_ip(_optional_text("source_ip"), "source_ip")
+        status = _normalize_choice(
+            _optional_text("status"), "status", ALERT_STATUSES
+        )
+        disposition = _normalize_choice(
+            _optional_text("disposition"),
+            "disposition",
+            ALERT_DISPOSITIONS,
+        )
+        assigned_to = _optional_text("assigned_to")
         start_time = _validate_timestamp(_optional_text("start_time"), "start_time")
         end_time = _validate_timestamp(_optional_text("end_time"), "end_time")
         _validate_time_range(start_time, end_time)
@@ -1185,6 +1296,9 @@ def create_app(database_path: str | Path | None = None) -> Flask:
                 severity=severity,
                 alert_type=alert_type,
                 source_ip=source_ip,
+                status=status,
+                disposition=disposition,
+                assigned_to=assigned_to,
                 start_time=start_time,
                 end_time=end_time,
                 limit=limit,
@@ -1202,7 +1316,285 @@ def create_app(database_path: str | Path | None = None) -> Flask:
                 return _error("Alert not found", 404)
             summary = get_alert_summary(connection, identifier)
             enrichment = get_alert_enrichment(connection, identifier)
-        return _success(_alert_with_summary(alert, summary, enrichment))
+            notes = get_alert_notes(connection, identifier)
+        return _success(_alert_with_summary(alert, summary, enrichment, notes))
+
+    @app.patch("/api/alerts/<alert_id>/workflow")
+    @permission_required("triage_alerts")
+    def update_alert_workflow_route(alert_id: str) -> tuple[Response, int]:
+        identifier = _validate_positive_id(alert_id, "alert_id")
+        body = _strict_json_object(
+            allowed={"status", "disposition", "assigned_to"}
+        )
+        if not body:
+            raise RequestValidationError(
+                "At least one workflow field must be supplied"
+            )
+        next_status = _workflow_value(body, "status", ALERT_STATUSES)
+        if "status" in body and next_status is None:
+            raise RequestValidationError("status must not be null")
+        next_disposition = _workflow_value(
+            body, "disposition", ALERT_DISPOSITIONS
+        )
+        now = format_utc(utc_now())
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            alert = get_alert_by_id(connection, identifier)
+            if alert is None:
+                return _error("Alert not found", 404)
+            assigned_to = alert["assigned_to"]
+            if "assigned_to" in body:
+                raw_assignee = body["assigned_to"]
+                if raw_assignee is None:
+                    assigned_to = None
+                elif isinstance(raw_assignee, str) and raw_assignee.strip():
+                    normalized = normalize_username(raw_assignee)
+                    assignee = get_user_by_normalized_username(
+                        connection, normalized
+                    )
+                    if (
+                        assignee is None
+                        or not assignee["is_active"]
+                        or assignee["role"] not in {"analyst", "admin"}
+                    ):
+                        raise RequestValidationError(
+                            "assigned_to must name an active Analyst or Admin"
+                        )
+                    assigned_to = str(assignee["username"])
+                else:
+                    raise RequestValidationError(
+                        "assigned_to must be a username or null"
+                    )
+            status = (
+                str(next_status) if "status" in body else alert["status"]
+            )
+            disposition = (
+                next_disposition
+                if "disposition" in body
+                else alert["disposition"]
+            )
+            resolved_at = (
+                alert["resolved_at"] or now
+                if status in {"resolved", "dismissed"}
+                else None
+            )
+            updated = update_alert_workflow(
+                connection,
+                identifier,
+                status=status,
+                disposition=disposition,
+                assigned_to=assigned_to,
+                updated_at=now,
+                resolved_at=resolved_at,
+            )
+            audit(
+                connection,
+                "alert_triage_updated",
+                "alert",
+                target_id=identifier,
+                metadata={
+                    "status": status,
+                    "disposition": disposition,
+                    "assigned_to": assigned_to,
+                },
+            )
+        return _success(updated)
+
+    @app.patch("/api/alerts/bulk-workflow")
+    @permission_required("triage_alerts")
+    def update_alerts_workflow_route() -> tuple[Response, int]:
+        body = _strict_json_object(
+            required={"alert_ids"},
+            allowed={"alert_ids", "status", "disposition", "assigned_to"},
+        )
+        raw_ids = body["alert_ids"]
+        if (
+            not isinstance(raw_ids, list)
+            or not 1 <= len(raw_ids) <= 100
+            or any(
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or value < 1
+                for value in raw_ids
+            )
+        ):
+            raise RequestValidationError(
+                "alert_ids must contain 1-100 positive integers"
+            )
+        alert_ids = list(dict.fromkeys(raw_ids))
+        workflow_fields = {"status", "disposition", "assigned_to"} & set(body)
+        if not workflow_fields:
+            raise RequestValidationError(
+                "At least one workflow field must be supplied"
+            )
+        next_status = _workflow_value(body, "status", ALERT_STATUSES)
+        if "status" in body and next_status is None:
+            raise RequestValidationError("status must not be null")
+        next_disposition = _workflow_value(
+            body, "disposition", ALERT_DISPOSITIONS
+        )
+        assigned_to: str | None = None
+        now = format_utc(utc_now())
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            existing = [get_alert_by_id(connection, alert_id) for alert_id in alert_ids]
+            if any(alert is None for alert in existing):
+                raise RequestValidationError(
+                    "Every alert_id must identify an existing alert"
+                )
+            if "assigned_to" in body:
+                raw_assignee = body["assigned_to"]
+                if raw_assignee is not None:
+                    if not isinstance(raw_assignee, str) or not raw_assignee.strip():
+                        raise RequestValidationError(
+                            "assigned_to must be a username or null"
+                        )
+                    normalized = normalize_username(raw_assignee)
+                    assignee = get_user_by_normalized_username(
+                        connection, normalized
+                    )
+                    if (
+                        assignee is None
+                        or not assignee["is_active"]
+                        or assignee["role"] not in {"analyst", "admin"}
+                    ):
+                        raise RequestValidationError(
+                            "assigned_to must name an active Analyst or Admin"
+                        )
+                    assigned_to = str(assignee["username"])
+            resolved_at = (
+                now
+                if next_status in {"resolved", "dismissed"}
+                else None
+            )
+            updated = update_alerts_workflow(
+                connection,
+                alert_ids,
+                status=next_status,
+                disposition=next_disposition,
+                assigned_to=assigned_to,
+                updated_at=now,
+                resolved_at=resolved_at,
+                update_status="status" in body,
+                update_disposition="disposition" in body,
+                update_assignment="assigned_to" in body,
+            )
+            audit(
+                connection,
+                "alerts_bulk_triage_updated",
+                "alerts",
+                metadata={
+                    "alert_count": len(updated),
+                    "status": next_status,
+                    "disposition": next_disposition,
+                    "assigned_to": assigned_to,
+                },
+            )
+        return _success(updated)
+
+    @app.post("/api/alerts/<alert_id>/notes")
+    @permission_required("triage_alerts")
+    def create_alert_note(alert_id: str) -> tuple[Response, int]:
+        identifier = _validate_positive_id(alert_id, "alert_id")
+        body = _strict_json_object(required={"body"})
+        note_body = _required_body_text(body, "body", maximum=4000).strip()
+        if not note_body:
+            raise RequestValidationError("body must not be blank")
+        now = format_utc(utc_now())
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            if get_alert_by_id(connection, identifier) is None:
+                return _error("Alert not found", 404)
+            note = insert_alert_note(
+                connection,
+                identifier,
+                author_user_id=int(g.current_user["id"]),
+                author_username=str(g.current_user["username"]),
+                body=note_body,
+                created_at=now,
+            )
+            audit(
+                connection,
+                "alert_note_created",
+                "alert",
+                target_id=identifier,
+                metadata={"note_id": note["id"], "body_length": len(note_body)},
+            )
+        return _success(note, 201)
+
+    @app.post("/api/alerts/export")
+    @permission_required("view_alerts")
+    def export_alerts() -> Response:
+        body = _strict_json_object(
+            required={"format"},
+            allowed={
+                "format",
+                "severity",
+                "alert_type",
+                "source_ip",
+                "status",
+                "disposition",
+                "assigned_to",
+                "start_time",
+                "end_time",
+            },
+        )
+        export_format = _required_body_text(body, "format").lower()
+        if export_format not in {"csv", "json"}:
+            raise RequestValidationError("format must be csv or json")
+
+        def optional_export_text(name: str) -> str | None:
+            value = body.get(name)
+            if value is None:
+                return None
+            if not isinstance(value, str) or not value.strip():
+                raise RequestValidationError(f"{name} must be non-empty text")
+            return value.strip()
+
+        severity = _normalize_choice(
+            optional_export_text("severity"), "severity", SEVERITIES
+        )
+        alert_type = _normalize_choice(
+            optional_export_text("alert_type"),
+            "alert_type",
+            ALERT_TYPES,
+            ALERT_TYPE_ALIASES,
+        )
+        source_ip = _validate_ip(
+            optional_export_text("source_ip"), "source_ip"
+        )
+        status = _normalize_choice(
+            optional_export_text("status"), "status", ALERT_STATUSES
+        )
+        disposition = _normalize_choice(
+            optional_export_text("disposition"),
+            "disposition",
+            ALERT_DISPOSITIONS,
+        )
+        start_time = _validate_timestamp(
+            optional_export_text("start_time"), "start_time"
+        )
+        end_time = _validate_timestamp(
+            optional_export_text("end_time"), "end_time"
+        )
+        _validate_time_range(start_time, end_time)
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            alerts = get_alerts_filtered(
+                connection,
+                severity=severity,
+                alert_type=alert_type,
+                source_ip=source_ip,
+                status=status,
+                disposition=disposition,
+                assigned_to=optional_export_text("assigned_to"),
+                start_time=start_time,
+                end_time=end_time,
+                newest_first=True,
+            )
+            audit(
+                connection,
+                "alerts_exported",
+                "alerts",
+                metadata={"format": export_format, "alert_count": len(alerts)},
+            )
+        return _alert_export_response(alerts, export_format)
 
     @app.post("/api/detections/run")
     @permission_required("run_detections")

@@ -1,14 +1,24 @@
 import { useEffect, useRef, useState } from "react";
-import type { Alert } from "../types";
+import type { Alert, AlertDisposition, AlertStatus } from "../types";
 import { formatDate, formatLabel } from "../utils/format";
 import { SeverityBadge } from "./SeverityBadge";
 
 interface AlertDetailsDialogProps {
   alert: Alert;
   canGenerate: boolean;
+  canTriage: boolean;
   onClose: () => void;
   onGenerateSummary: (alert: Alert, useAi: boolean) => Promise<Alert>;
   onGenerateEnrichment: (alert: Alert, useAi: boolean) => Promise<Alert>;
+  onUpdateWorkflow: (
+    alert: Alert,
+    update: {
+      status: AlertStatus;
+      disposition: AlertDisposition | null;
+      assigned_to: string | null;
+    }
+  ) => Promise<Alert>;
+  onAddNote: (alert: Alert, body: string) => Promise<Alert>;
 }
 
 function safeSourceUrl(value: string): string | null {
@@ -25,15 +35,29 @@ function safeSourceUrl(value: string): string | null {
 export function AlertDetailsDialog({
   alert: initialAlert,
   canGenerate,
+  canTriage,
   onClose,
   onGenerateSummary,
-  onGenerateEnrichment
+  onGenerateEnrichment,
+  onUpdateWorkflow,
+  onAddNote
 }: AlertDetailsDialogProps) {
   const [alert, setAlert] = useState(initialAlert);
   const [busyAction, setBusyAction] = useState<
     "summary-local" | "summary-ai" | "enrichment-local" | "enrichment-ai" | null
   >(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [triageStatus, setTriageStatus] = useState<AlertStatus>(
+    initialAlert.status
+  );
+  const [triageDisposition, setTriageDisposition] = useState<
+    AlertDisposition | ""
+  >(initialAlert.disposition ?? "");
+  const [triageAssignee, setTriageAssignee] = useState(
+    initialAlert.assigned_to ?? ""
+  );
+  const [noteBody, setNoteBody] = useState("");
+  const [triageBusy, setTriageBusy] = useState(false);
   const closeButton = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLElement>(null);
   const previouslyFocused = useRef<HTMLElement | null>(
@@ -100,6 +124,43 @@ export function AlertDetailsDialog({
     }
   }
 
+  async function saveWorkflow() {
+    setTriageBusy(true);
+    setActionError(null);
+    try {
+      setAlert(
+        await onUpdateWorkflow(alert, {
+          status: triageStatus,
+          disposition: triageDisposition || null,
+          assigned_to: triageAssignee.trim() || null
+        })
+      );
+    } catch (error) {
+      setActionError(
+        error instanceof Error ? error.message : "Workflow update failed."
+      );
+    } finally {
+      setTriageBusy(false);
+    }
+  }
+
+  async function addNote() {
+    const cleanBody = noteBody.trim();
+    if (!cleanBody) return;
+    setTriageBusy(true);
+    setActionError(null);
+    try {
+      setAlert(await onAddNote(alert, cleanBody));
+      setNoteBody("");
+    } catch (error) {
+      setActionError(
+        error instanceof Error ? error.message : "Adding the note failed."
+      );
+    } finally {
+      setTriageBusy(false);
+    }
+  }
+
   return (
     <div
       className="dialog-backdrop"
@@ -157,6 +218,22 @@ export function AlertDetailsDialog({
               <span>Created</span>
               <strong>{formatDate(alert.created_at)}</strong>
             </div>
+            <div>
+              <span>Status</span>
+              <strong>{formatLabel(alert.status)}</strong>
+            </div>
+            <div>
+              <span>Disposition</span>
+              <strong>
+                {alert.disposition
+                  ? formatLabel(alert.disposition)
+                  : "Not determined"}
+              </strong>
+            </div>
+            <div>
+              <span>Assigned analyst</span>
+              <strong>{alert.assigned_to || "Unassigned"}</strong>
+            </div>
           </div>
 
           <div className="timeline-card">
@@ -179,6 +256,113 @@ export function AlertDetailsDialog({
             <div>
               <h3>Recommended investigation</h3>
               <p>{alert.recommendation}</p>
+            </div>
+          </div>
+
+          <div className="summary-panel triage-panel">
+            <div className="section-heading compact">
+              <div>
+                <span className="page-eyebrow">Analyst operations</span>
+                <h3>Investigation workflow</h3>
+              </div>
+              <span className={`workflow-status status-${alert.status}`}>
+                {formatLabel(alert.status)}
+              </span>
+            </div>
+            {canTriage ? (
+              <div className="triage-form">
+                <label>
+                  <span>Status</span>
+                  <select
+                    value={triageStatus}
+                    onChange={(event) =>
+                      setTriageStatus(event.target.value as AlertStatus)
+                    }
+                  >
+                    <option value="open">Open</option>
+                    <option value="investigating">Investigating</option>
+                    <option value="resolved">Resolved</option>
+                    <option value="dismissed">Dismissed</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Disposition</span>
+                  <select
+                    value={triageDisposition}
+                    onChange={(event) =>
+                      setTriageDisposition(
+                        event.target.value as AlertDisposition | ""
+                      )
+                    }
+                  >
+                    <option value="">Not determined</option>
+                    <option value="true_positive">True positive</option>
+                    <option value="false_positive">False positive</option>
+                    <option value="benign">Benign</option>
+                    <option value="duplicate">Duplicate</option>
+                    <option value="inconclusive">Inconclusive</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Assign to username</span>
+                  <input
+                    value={triageAssignee}
+                    onChange={(event) => setTriageAssignee(event.target.value)}
+                    placeholder="Active Analyst or Admin"
+                  />
+                </label>
+                <button
+                  className="primary-button"
+                  type="button"
+                  disabled={triageBusy}
+                  onClick={() => void saveWorkflow()}
+                >
+                  {triageBusy ? "Saving…" : "Save workflow"}
+                </button>
+              </div>
+            ) : (
+              <p className="summary-empty">
+                Viewer access is read-only. An Analyst or Admin can update triage.
+              </p>
+            )}
+
+            <div className="notes-panel">
+              <h4>Analyst notes</h4>
+              {alert.notes?.length ? (
+                <ol className="notes-list">
+                  {alert.notes.map((note) => (
+                    <li key={note.id}>
+                      <p>{note.body}</p>
+                      <span>
+                        {note.author_username} · {formatDate(note.created_at)}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="summary-empty">No analyst notes yet.</p>
+              )}
+              {canTriage && (
+                <div className="note-composer">
+                  <label>
+                    <span>Add an immutable note</span>
+                    <textarea
+                      value={noteBody}
+                      maxLength={4000}
+                      onChange={(event) => setNoteBody(event.target.value)}
+                      placeholder="Record evidence, decisions, and follow-up actions."
+                    />
+                  </label>
+                  <button
+                    className="secondary-button"
+                    type="button"
+                    disabled={triageBusy || !noteBody.trim()}
+                    onClick={() => void addNote()}
+                  >
+                    Add note
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 

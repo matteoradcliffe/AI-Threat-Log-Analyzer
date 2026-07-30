@@ -18,7 +18,8 @@ Untrusted log bytes
   -> deduplicated SQLite events
   -> deterministic detectors
   -> deduplicated SQLite alerts
-  -> analyst interfaces
+  -> analyst queue state / assignment / immutable notes
+  -> analyst interfaces and filtered export
        -> deterministic local explanation, or explicit optional LLM
        -> local FTS5 retrieval and frozen citations
 ```
@@ -68,7 +69,8 @@ CSRF. A regression test fails if a non-public route lacks protection.
 
 ## Stored records
 
-- `auth_events`, `alerts`
+- `auth_events`, `alerts` (including triage state, disposition, and assignment)
+- `alert_notes`: immutable author snapshots and investigation notes
 - `alert_summaries`
 - `knowledge_documents`, `knowledge_chunks`
 - `alert_enrichments` and frozen citation records
@@ -101,7 +103,9 @@ Successful/failed login, lockout, logout, password/session/user administration,
 imports, detections, summaries, enrichments, and knowledge ingestion are
 audited. Metadata keys containing password, hash, token, CSRF, cookie,
 authorization, or API-key terms are removed; values are type/length bounded.
-Uploaded file contents and raw credentials are never audit metadata.
+Alert state changes, bulk triage, note creation, and exports are also audited.
+Uploaded file contents, note bodies, and raw credentials are never audit
+metadata.
 
 AI keys come only from environment variables. AI code receives a copy of
 stored/retrieved evidence and cannot mutate detector inputs, alert identity,

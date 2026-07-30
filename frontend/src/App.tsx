@@ -171,6 +171,7 @@ export default function App() {
 
   const canRunDetections = user.permissions.includes("run_detections");
   const canMutateAlerts = user.permissions.includes("generate_summaries");
+  const canTriageAlerts = user.permissions.includes("triage_alerts");
   const canUpload = user.permissions.includes("upload_logs");
   const accessDenied = !canOpenPage(user, page);
 
@@ -206,6 +207,7 @@ export default function App() {
                 <AlertsPage
                   refreshToken={refreshToken}
                   canGenerate={canMutateAlerts}
+                  canTriage={canTriageAlerts}
                   onNotify={setNotification}
                 />
               )}

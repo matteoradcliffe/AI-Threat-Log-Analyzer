@@ -40,6 +40,7 @@ VIEW_PERMISSIONS = {
 ANALYST_PERMISSIONS = VIEW_PERMISSIONS | {
     "upload_logs",
     "run_detections",
+    "triage_alerts",
     "generate_summaries",
     "generate_enrichments",
     "ingest_knowledge",

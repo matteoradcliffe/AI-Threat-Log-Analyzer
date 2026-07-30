@@ -1,6 +1,8 @@
 """Integration tests for the Flask REST API."""
 
 import io
+import csv
+import json
 import os
 import secrets
 import sys
@@ -141,6 +143,17 @@ class ApiTests(unittest.TestCase):
             role="admin",
             now=format_utc(utc_now()),
         )
+        insert_user(
+            connection,
+            username="test-analyst",
+            normalized_username=normalize_username("test-analyst"),
+            display_name="Test Analyst",
+            password_hash=hash_password(
+                self.admin_password, load_auth_config({})
+            ),
+            role="analyst",
+            now=format_utc(utc_now()),
+        )
         connection.close()
 
         self.environment = patch.dict(os.environ, {"FRONTEND_ORIGIN": ""})
@@ -219,6 +232,7 @@ class ApiTests(unittest.TestCase):
             response.get_json()["data"][0]["alert_type"],
             "invalid_user_enumeration",
         )
+        self.assertEqual(response.get_json()["data"][0]["status"], "open")
 
         filtered = self.client.get(
             "/api/alerts",
@@ -235,6 +249,167 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(filtered.status_code, 200)
         self.assertEqual(len(alerts), 1)
         self.assertEqual(alerts[0]["alert_type"], "ssh_brute_force")
+
+    def test_alert_workflow_lifecycle_assignment_and_filtering(self) -> None:
+        investigating = self.client.patch(
+            "/api/alerts/1/workflow",
+            json={
+                "status": "investigating",
+                "disposition": "inconclusive",
+                "assigned_to": "TEST-ANALYST",
+            },
+        )
+        data = investigating.get_json()["data"]
+        self.assertEqual(investigating.status_code, 200)
+        self.assertEqual(data["status"], "investigating")
+        self.assertEqual(data["disposition"], "inconclusive")
+        self.assertEqual(data["assigned_to"], "test-analyst")
+        self.assertIsNone(data["resolved_at"])
+
+        filtered = self.client.get(
+            "/api/alerts",
+            query_string={
+                "status": "investigating",
+                "disposition": "inconclusive",
+                "assigned_to": "test-analyst",
+            },
+        )
+        self.assertEqual(
+            [alert["id"] for alert in filtered.get_json()["data"]],
+            [1],
+        )
+
+        resolved = self.client.patch(
+            "/api/alerts/1/workflow",
+            json={"status": "resolved"},
+        ).get_json()["data"]
+        self.assertEqual(resolved["status"], "resolved")
+        self.assertEqual(resolved["disposition"], "inconclusive")
+        self.assertEqual(resolved["assigned_to"], "test-analyst")
+        self.assertIsNotNone(resolved["resolved_at"])
+
+        reopened = self.client.patch(
+            "/api/alerts/1/workflow",
+            json={"status": "open"},
+        ).get_json()["data"]
+        self.assertIsNone(reopened["resolved_at"])
+
+    def test_alert_workflow_validation(self) -> None:
+        invalid_requests = (
+            ("/api/alerts/1/workflow", {}),
+            ("/api/alerts/1/workflow", {"status": None}),
+            ("/api/alerts/1/workflow", {"status": "closed"}),
+            ("/api/alerts/1/workflow", {"disposition": "unknown"}),
+            ("/api/alerts/1/workflow", {"assigned_to": ""}),
+            ("/api/alerts/1/workflow", {"assigned_to": "missing-user"}),
+            ("/api/alerts/999/workflow", {"status": "open"}),
+        )
+        for url, body in invalid_requests:
+            with self.subTest(url=url, body=body):
+                expected = 404 if "/999/" in url else 400
+                self.assert_error(self.client.patch(url, json=body), expected)
+
+    def test_bulk_alert_workflow_update_and_validation(self) -> None:
+        response = self.client.patch(
+            "/api/alerts/bulk-workflow",
+            json={
+                "alert_ids": [1, 2, 1],
+                "status": "dismissed",
+                "disposition": "false_positive",
+                "assigned_to": "test-analyst",
+            },
+        )
+        alerts = response.get_json()["data"]
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([alert["id"] for alert in alerts], [1, 2])
+        self.assertTrue(all(alert["status"] == "dismissed" for alert in alerts))
+        self.assertTrue(
+            all(alert["disposition"] == "false_positive" for alert in alerts)
+        )
+        self.assertTrue(all(alert["resolved_at"] for alert in alerts))
+
+        for body in (
+            {"alert_ids": []},
+            {"alert_ids": [True], "status": "open"},
+            {"alert_ids": [999], "status": "open"},
+            {"alert_ids": [1]},
+        ):
+            with self.subTest(body=body):
+                self.assert_error(
+                    self.client.patch("/api/alerts/bulk-workflow", json=body),
+                    400,
+                )
+
+    def test_alert_notes_are_trimmed_returned_and_validated(self) -> None:
+        created = self.client.post(
+            "/api/alerts/1/notes",
+            json={"body": "  Investigated source reputation.  "},
+        )
+        note = created.get_json()["data"]
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(note["body"], "Investigated source reputation.")
+        self.assertEqual(note["author_username"], "test-admin")
+
+        detail = self.client.get("/api/alerts/1").get_json()["data"]
+        self.assertEqual(len(detail["notes"]), 1)
+        self.assertEqual(detail["notes"][0]["id"], note["id"])
+
+        self.assert_error(
+            self.client.post("/api/alerts/1/notes", json={"body": "   "}),
+            400,
+        )
+        self.assert_error(
+            self.client.post("/api/alerts/999/notes", json={"body": "Evidence"}),
+            404,
+        )
+
+    def test_alert_exports_are_downloadable_filtered_and_valid(self) -> None:
+        connection = open_database(self.database_path)
+        connection.execute(
+            "UPDATE alerts SET username = ? WHERE id = ?",
+            ("=2+3", 1),
+        )
+        connection.commit()
+        connection.close()
+        self.client.patch(
+            "/api/alerts/1/workflow",
+            json={"status": "investigating", "assigned_to": "test-analyst"},
+        )
+        csv_response = self.client.post(
+            "/api/alerts/export",
+            json={"format": "csv", "status": "investigating"},
+        )
+        self.assertEqual(csv_response.status_code, 200)
+        self.assertEqual(csv_response.mimetype, "text/csv")
+        self.assertIn(
+            'attachment; filename="alerts.csv"',
+            csv_response.headers["Content-Disposition"],
+        )
+        csv_rows = list(
+            csv.DictReader(io.StringIO(csv_response.get_data(as_text=True)))
+        )
+        self.assertEqual(len(csv_rows), 1)
+        self.assertEqual(csv_rows[0]["id"], "1")
+        self.assertEqual(csv_rows[0]["assigned_to"], "test-analyst")
+        self.assertEqual(csv_rows[0]["username"], "'=2+3")
+
+        json_response = self.client.post(
+            "/api/alerts/export",
+            json={"format": "json", "severity": "medium"},
+        )
+        exported = json.loads(json_response.get_data(as_text=True))
+        self.assertEqual(json_response.status_code, 200)
+        self.assertEqual(len(exported), 1)
+        self.assertEqual(exported[0]["id"], 2)
+        self.assertIn(
+            'attachment; filename="alerts.json"',
+            json_response.headers["Content-Disposition"],
+        )
+
+        self.assert_error(
+            self.client.post("/api/alerts/export", json={"format": "xml"}),
+            400,
+        )
 
     def test_retrieve_one_alert_includes_summary(self) -> None:
         created = self.client.post("/api/alerts/1/summarize")
@@ -258,6 +433,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(data["total_alerts"], 2)
         self.assertEqual(data["alerts_by_severity"], {"high": 1, "medium": 1})
         self.assertEqual(data["alerts_by_type"]["ssh_brute_force"], 1)
+        self.assertEqual(data["alerts_by_status"], {"open": 2})
+        self.assertEqual(data["unassigned_alerts"], 2)
         self.assertEqual(
             data["failed_vs_successful_logins"],
             {"failed": 4, "successful": 1},

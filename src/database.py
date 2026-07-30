@@ -49,6 +49,22 @@ class StoredAlert(Alert):
 
     id: int
     created_at: str
+    status: str
+    disposition: str | None
+    assigned_to: str | None
+    updated_at: str
+    resolved_at: str | None
+
+
+class AlertNote(TypedDict):
+    """An immutable analyst note attached to one stored alert."""
+
+    id: int
+    alert_id: int
+    author_user_id: int | None
+    author_username: str
+    body: str
+    created_at: str
 
 
 class AlertSummary(TypedDict):
@@ -69,6 +85,8 @@ class DashboardStats(TypedDict):
     total_alerts: int
     alerts_by_severity: dict[str, int]
     alerts_by_type: dict[str, int]
+    alerts_by_status: dict[str, int]
+    unassigned_alerts: int
     failed_vs_successful_logins: dict[str, int]
     most_active_source_ips: list[dict[str, int | str]]
 
@@ -212,7 +230,8 @@ _EVENT_SELECT = """
 _ALERT_SELECT = """
     SELECT id, alert_type, title, severity, source_ip, event_count,
            distinct_username_count, username, description, recommendation,
-           created_at, window_start, window_end, successful_login_timestamp
+           created_at, window_start, window_end, successful_login_timestamp,
+           status, disposition, assigned_to, updated_at, resolved_at
     FROM alerts
 """
 
@@ -286,6 +305,18 @@ def create_alerts_table(connection: sqlite3.Connection) -> None:
             description TEXT NOT NULL,
             recommendation TEXT NOT NULL,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            status TEXT NOT NULL DEFAULT 'open'
+                CHECK (status IN ('open', 'investigating', 'resolved', 'dismissed')),
+            disposition TEXT
+                CHECK (
+                    disposition IS NULL OR disposition IN (
+                        'true_positive', 'false_positive', 'benign',
+                        'duplicate', 'inconclusive'
+                    )
+                ),
+            assigned_to TEXT,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            resolved_at TEXT,
             UNIQUE (alert_type, source_ip, window_start, window_end)
         )
         """
@@ -300,6 +331,11 @@ def create_alerts_table(connection: sqlite3.Connection) -> None:
         "window_start": "TEXT",
         "window_end": "TEXT",
         "successful_login_timestamp": "TEXT",
+        "status": "TEXT NOT NULL DEFAULT 'open'",
+        "disposition": "TEXT",
+        "assigned_to": "TEXT",
+        "updated_at": "TEXT",
+        "resolved_at": "TEXT",
     }
     for column_name, column_type in additions.items():
         if column_name not in existing_columns:
@@ -329,6 +365,14 @@ def create_alerts_table(connection: sqlite3.Connection) -> None:
                 description TEXT NOT NULL,
                 recommendation TEXT NOT NULL,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                status TEXT NOT NULL DEFAULT 'open'
+                    CHECK (
+                        status IN ('open', 'investigating', 'resolved', 'dismissed')
+                    ),
+                disposition TEXT,
+                assigned_to TEXT,
+                updated_at TEXT,
+                resolved_at TEXT,
                 UNIQUE (alert_type, source_ip, window_start, window_end)
             )
             """
@@ -339,12 +383,14 @@ def create_alerts_table(connection: sqlite3.Connection) -> None:
                 id, alert_type, title, severity, source_ip, event_count,
                 distinct_username_count, username, window_start, window_end,
                 successful_login_timestamp, description, recommendation,
-                created_at
+                created_at, status, disposition, assigned_to, updated_at,
+                resolved_at
             )
             SELECT id, alert_type, title, severity, source_ip, event_count,
                    distinct_username_count, username, window_start, window_end,
                    successful_login_timestamp, description, recommendation,
-                   created_at
+                   created_at, status, disposition, assigned_to, updated_at,
+                   resolved_at
             FROM alerts
             """
         )
@@ -356,6 +402,39 @@ def create_alerts_table(connection: sqlite3.Connection) -> None:
         CREATE UNIQUE INDEX IF NOT EXISTS alerts_window_identity
         ON alerts (alert_type, source_ip, window_start, window_end)
         WHERE window_start IS NOT NULL AND window_end IS NOT NULL
+        """
+    )
+    connection.execute(
+        """
+        UPDATE alerts
+        SET updated_at = COALESCE(updated_at, created_at),
+            status = COALESCE(status, 'open')
+        WHERE updated_at IS NULL OR status IS NULL
+        """
+    )
+    connection.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_alerts_workflow
+        ON alerts(status, assigned_to, id DESC)
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS alert_notes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            alert_id INTEGER NOT NULL,
+            author_user_id INTEGER,
+            author_username TEXT NOT NULL,
+            body TEXT NOT NULL CHECK (length(body) BETWEEN 1 AND 4000),
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (alert_id) REFERENCES alerts(id) ON DELETE CASCADE
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_alert_notes_alert
+        ON alert_notes(alert_id, id)
         """
     )
     connection.commit()
@@ -783,6 +862,11 @@ def _alert_rows_to_dicts(rows: Sequence[tuple[object, ...]]) -> list[StoredAlert
             "window_start": row[11],
             "window_end": row[12],
             "successful_login_timestamp": row[13],
+            "status": row[14],
+            "disposition": row[15],
+            "assigned_to": row[16],
+            "updated_at": row[17],
+            "resolved_at": row[18],
         }
         for row in rows
     ]
@@ -795,6 +879,9 @@ def get_alerts_filtered(
     source_ip: str | None = None,
     start_time: str | None = None,
     end_time: str | None = None,
+    status: str | None = None,
+    disposition: str | None = None,
+    assigned_to: str | None = None,
     limit: int | None = None,
     newest_first: bool = False,
 ) -> list[StoredAlert]:
@@ -807,6 +894,9 @@ def get_alerts_filtered(
     for column, value in (
         ("alert_type", alert_type),
         ("source_ip", source_ip),
+        ("status", status),
+        ("disposition", disposition),
+        ("assigned_to", assigned_to),
     ):
         if value is not None:
             clauses.append(f"{column} = ?")
@@ -862,6 +952,148 @@ def get_alerts_by_severity(
 def get_all_alerts(connection: sqlite3.Connection) -> list[StoredAlert]:
     """Retrieve every stored alert; retained for backward compatibility."""
     return get_alerts(connection)
+
+
+def update_alert_workflow(
+    connection: sqlite3.Connection,
+    alert_id: int,
+    *,
+    status: str,
+    disposition: str | None,
+    assigned_to: str | None,
+    updated_at: str,
+    resolved_at: str | None,
+) -> StoredAlert | None:
+    """Replace one alert's analyst workflow fields and return the updated row."""
+    cursor = connection.execute(
+        """
+        UPDATE alerts
+        SET status = ?, disposition = ?, assigned_to = ?, updated_at = ?,
+            resolved_at = ?
+        WHERE id = ?
+        """,
+        (
+            status,
+            disposition,
+            assigned_to,
+            updated_at,
+            resolved_at,
+            alert_id,
+        ),
+    )
+    connection.commit()
+    if cursor.rowcount == 0:
+        return None
+    return get_alert_by_id(connection, alert_id)
+
+
+def update_alerts_workflow(
+    connection: sqlite3.Connection,
+    alert_ids: Sequence[int],
+    *,
+    status: str | None,
+    disposition: str | None,
+    assigned_to: str | None,
+    updated_at: str,
+    resolved_at: str | None,
+    update_status: bool,
+    update_disposition: bool,
+    update_assignment: bool,
+) -> list[StoredAlert]:
+    """Apply one workflow state to several alerts in a single transaction."""
+    unique_ids = list(dict.fromkeys(alert_ids))
+    with connection:
+        connection.executemany(
+            """
+            UPDATE alerts
+            SET status = CASE WHEN ? THEN ? ELSE status END,
+                disposition = CASE WHEN ? THEN ? ELSE disposition END,
+                assigned_to = CASE WHEN ? THEN ? ELSE assigned_to END,
+                updated_at = ?,
+                resolved_at = CASE
+                    WHEN ? = 0 THEN resolved_at
+                    WHEN ? IS NULL THEN NULL
+                    ELSE COALESCE(resolved_at, ?)
+                END
+            WHERE id = ?
+            """,
+            [
+                (
+                    int(update_status),
+                    status,
+                    int(update_disposition),
+                    disposition,
+                    int(update_assignment),
+                    assigned_to,
+                    updated_at,
+                    int(update_status),
+                    resolved_at,
+                    resolved_at,
+                    alert_id,
+                )
+                for alert_id in unique_ids
+            ],
+        )
+    return [
+        alert
+        for alert_id in unique_ids
+        if (alert := get_alert_by_id(connection, alert_id)) is not None
+    ]
+
+
+def insert_alert_note(
+    connection: sqlite3.Connection,
+    alert_id: int,
+    *,
+    author_user_id: int | None,
+    author_username: str,
+    body: str,
+    created_at: str,
+) -> AlertNote:
+    """Store one immutable analyst note and return it."""
+    cursor = connection.execute(
+        """
+        INSERT INTO alert_notes (
+            alert_id, author_user_id, author_username, body, created_at
+        ) VALUES (?, ?, ?, ?, ?)
+        """,
+        (alert_id, author_user_id, author_username, body, created_at),
+    )
+    connection.commit()
+    return {
+        "id": int(cursor.lastrowid),
+        "alert_id": alert_id,
+        "author_user_id": author_user_id,
+        "author_username": author_username,
+        "body": body,
+        "created_at": created_at,
+    }
+
+
+def get_alert_notes(
+    connection: sqlite3.Connection, alert_id: int
+) -> list[AlertNote]:
+    """Return an alert's notes in chronological order."""
+    rows = connection.execute(
+        """
+        SELECT id, alert_id, author_user_id, author_username, body, created_at
+        FROM alert_notes
+        WHERE alert_id = ?
+        ORDER BY id
+        """,
+        (alert_id,),
+    ).fetchall()
+    return [
+        {
+            "id": int(row[0]),
+            "alert_id": int(row[1]),
+            "author_user_id": int(row[2]) if row[2] is not None else None,
+            "author_username": str(row[3]),
+            "body": str(row[4]),
+            "created_at": str(row[5]),
+        }
+        for row in rows
+    ]
 
 
 def insert_alert_summary(
@@ -992,6 +1224,25 @@ def get_dashboard_stats(
             """
         ).fetchall()
     }
+    alerts_by_status = {
+        row[0]: row[1]
+        for row in connection.execute(
+            """
+            SELECT status, COUNT(*)
+            FROM alerts
+            GROUP BY status
+            ORDER BY status
+            """
+        ).fetchall()
+    }
+    unassigned_alerts = connection.execute(
+        """
+        SELECT COUNT(*)
+        FROM alerts
+        WHERE status IN ('open', 'investigating')
+          AND (assigned_to IS NULL OR assigned_to = '')
+        """
+    ).fetchone()[0]
     login_counts = {
         row[0]: row[1]
         for row in connection.execute(
@@ -1022,6 +1273,8 @@ def get_dashboard_stats(
         "total_alerts": total_alerts,
         "alerts_by_severity": alerts_by_severity,
         "alerts_by_type": alerts_by_type,
+        "alerts_by_status": alerts_by_status,
+        "unassigned_alerts": unassigned_alerts,
         "failed_vs_successful_logins": {
             "failed": login_counts.get("failed_password", 0),
             "successful": login_counts.get("accepted_password", 0),

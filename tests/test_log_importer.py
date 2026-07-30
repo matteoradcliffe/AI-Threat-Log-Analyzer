@@ -1,7 +1,6 @@
 """Tests for secure log validation, import tracking, and duplicate behavior."""
 
 import io
-import sqlite3
 import sys
 import tempfile
 import unittest
