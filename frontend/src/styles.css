@@ -1494,6 +1494,11 @@ td code {
     padding: 22px;
   }
 
+  .header-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
   .admin-create form {
     grid-template-columns: 1fr;
   }
@@ -1506,5 +1511,16 @@ td code {
   .user-menu {
     align-items: stretch;
     flex-direction: column;
+    min-width: 0;
+  }
+
+  .user-button {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .user-button span {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }
