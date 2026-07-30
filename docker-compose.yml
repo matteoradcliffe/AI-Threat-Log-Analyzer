@@ -14,7 +14,7 @@ services:
     volumes:
       - threat-log-data:/app/data
     ports:
-      - "127.0.0.1:5000:5000"
+      - "127.0.0.1:${BACKEND_PORT:-5000}:5000"
     healthcheck:
       test:
         - CMD
@@ -38,7 +38,7 @@ services:
       backend:
         condition: service_healthy
     ports:
-      - "127.0.0.1:8080:80"
+      - "127.0.0.1:${FRONTEND_PORT:-8080}:8080"
     healthcheck:
       test:
         - CMD
@@ -46,7 +46,7 @@ services:
         - --quiet
         - --tries=1
         - --output-document=/dev/null
-        - http://127.0.0.1/healthz
+        - http://127.0.0.1:8080/healthz
       interval: 10s
       timeout: 3s
       start_period: 5s
@@ -55,4 +55,4 @@ services:
 
 volumes:
   threat-log-data:
-    name: ai-threat-log-analyzer-data
+    name: ${DATA_VOLUME_NAME:-ai-threat-log-analyzer-data}

@@ -169,6 +169,29 @@ class LogImporterTests(unittest.TestCase):
         self.assertEqual(get_log_import_errors(self.connection, result["id"]), [])
         self.assertIsNone(get_log_import(self.connection, result["id"]))
 
+    def test_invalid_year_and_unsafe_filename_are_rejected_safely(self) -> None:
+        with self.assertRaisesRegex(LogImportError, "default_year"):
+            import_log_stream(
+                self.connection,
+                io.BytesIO(self.fixture("valid_auth.log")),
+                "valid_auth.log",
+                default_year=0,
+            )
+        with self.assertRaises(LogImportError) as context:
+            import_log_stream(
+                self.connection,
+                io.BytesIO(self.fixture("valid_auth.log")),
+                "..",
+            )
+        self.assertIsNotNone(context.exception.import_id)
+        failed = get_log_import(
+            self.connection, int(context.exception.import_id or 0)
+        )
+        self.assertIsNotNone(failed)
+        assert failed is not None
+        self.assertEqual(failed["original_filename"], "unnamed.log")
+        self.assertEqual(failed["status"], "failed")
+
 
 if __name__ == "__main__":
     unittest.main()

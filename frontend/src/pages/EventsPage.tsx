@@ -83,7 +83,7 @@ export function EventsPage({ refreshToken }: EventsPageProps) {
         <span className="result-count">{events.length} shown</span>
       </div>
 
-      <form className="filter-panel event-filters" onSubmit={applyFilters}>
+      <form className="filter-panel event-filters" onSubmit={applyFilters} noValidate>
         <label>
           <span>Source IP</span>
           <input

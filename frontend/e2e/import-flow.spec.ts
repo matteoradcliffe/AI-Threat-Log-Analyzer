@@ -1,6 +1,11 @@
 import { expect, test } from "@playwright/test";
 
-function uniqueLog(): { content: string; sourceIp: string } {
+function uniqueLog(): {
+  content: string;
+  sourceIp: string;
+  startFilter: string;
+  endFilter: string;
+} {
   const octet = 10 + Math.floor(Math.random() * 230);
   const sourceIp = `192.0.2.${octet}`;
   const pid = Date.now() % 900000;
@@ -12,6 +17,8 @@ function uniqueLog(): { content: string; sourceIp: string } {
     `Jul ${String(day).padStart(2, "0")} ${String(hour).padStart(2, "0")}:${String(minute + offset).padStart(2, "0")}:01`;
   return {
     sourceIp,
+    startFilter: `2026-07-${String(day).padStart(2, "0")}T${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`,
+    endFilter: `2026-07-${String(day).padStart(2, "0")}T${String(hour).padStart(2, "0")}:${String(minute + 3).padStart(2, "0")}`,
     content: [
       `${timestamp(0)} host sshd[${pid}]: Failed password for analyst from ${sourceIp} port 22 ssh2`,
       `${timestamp(1)} host sshd[${pid + 1}]: Failed password for analyst from ${sourceIp} port 22 ssh2`,
@@ -36,8 +43,9 @@ test("complete import-to-investigation journey persists and deduplicates", async
 
   await page.goto("/");
   await expect(page.getByText("API connected")).toBeVisible();
-  await expect(page.getByText(String(baseline.total_events), { exact: true }))
-    .toBeVisible();
+  await expect(
+    page.getByRole("article").filter({ hasText: "Total events" }).getByRole("strong")
+  ).toHaveText(String(baseline.total_events));
 
   await page.getByRole("button", { name: "Import Logs" }).click();
   await page.getByLabel("Authentication log file").setInputFiles({
@@ -51,21 +59,31 @@ test("complete import-to-investigation journey persists and deduplicates", async
 
   await page.getByRole("button", { name: "Dashboard" }).click();
   await expect(
-    page.getByText(String(baseline.total_events + 4), { exact: true })
-  ).toBeVisible();
+    page.getByRole("article").filter({ hasText: "Total events" }).getByRole("strong")
+  ).toHaveText(String(baseline.total_events + 4));
 
   await page.getByRole("button", { name: "Events" }).click();
   await page.getByRole("textbox", { name: "Source IP" }).fill(log.sourceIp);
+  await page.getByRole("textbox", { name: "Username" }).fill("analyst");
+  await page.getByLabel("Event type").selectOption("failed_password");
+  await page.getByLabel("Start time").fill(log.startFilter);
+  await page.getByLabel("End time").fill(log.endFilter);
   await page.getByRole("button", { name: "Apply filters" }).click();
-  await expect(page.getByText("4 shown")).toBeVisible();
+  await expect(page.getByText("3 shown")).toBeVisible();
   await expect(page.getByText(log.sourceIp).first()).toBeVisible();
+  await page.getByRole("button", { name: "Reset" }).click();
+  await expect(page.getByRole("textbox", { name: "Source IP" })).toHaveValue("");
 
   await page.getByRole("button", { name: "Alerts" }).click();
   await page.getByRole("textbox", { name: "Source IP" }).fill(log.sourceIp);
+  await page.getByLabel("Severity").selectOption("high");
+  await page.getByLabel("Start time").fill(log.startFilter);
+  await page.getByLabel("End time").fill(log.endFilter);
   await page.getByRole("button", { name: "Apply filters" }).click();
   const alertRow = page.getByRole("row", { name: /Open alert/ }).first();
   await expect(alertRow).toBeVisible();
   await alertRow.click();
+  await expect(page.getByRole("dialog")).toContainText(log.sourceIp);
   await page.getByRole("button", { name: "Generate local summary" }).click();
   await expect(page.getByText(/\[Rule-based summary\]/)).toBeVisible();
   await page.getByRole("button", { name: "Generate local enrichment" }).click();
@@ -73,6 +91,21 @@ test("complete import-to-investigation journey persists and deduplicates", async
     .toBeVisible();
   await expect(page.getByText(/Retrieved sources/)).toBeVisible();
   await expect(page.getByText(/MITRE ATT&CK/).last()).toBeVisible();
+  const sourceLinks = page.getByRole("link", { name: "Open official source" });
+  for (let index = 0; index < await sourceLinks.count(); index += 1) {
+    await expect(sourceLinks.nth(index)).toHaveAttribute("href", /^https?:\/\//);
+  }
+  await page.getByRole("button", { name: "Close alert details" }).click();
+  await page.reload();
+  await page.getByRole("textbox", { name: "Source IP" }).fill(log.sourceIp);
+  await page.getByLabel("Severity").selectOption("high");
+  await page.getByLabel("Start time").fill(log.startFilter);
+  await page.getByLabel("End time").fill(log.endFilter);
+  await page.getByRole("button", { name: "Apply filters" }).click();
+  await page.getByRole("row", { name: /Open alert/ }).first().click();
+  await expect(page.getByText(/\[Rule-based summary\]/)).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Related MITRE ATT&CK/ }))
+    .toBeVisible();
   await page.getByRole("button", { name: "Close alert details" }).click();
   const statsBeforeDuplicate = (
     await (await request.get("/api/stats")).json()

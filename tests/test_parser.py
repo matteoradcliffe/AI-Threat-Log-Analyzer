@@ -8,7 +8,7 @@ from pathlib import Path
 SRC_DIRECTORY = Path(__file__).resolve().parent.parent / "src"
 sys.path.insert(0, str(SRC_DIRECTORY))
 
-from parser import parse_auth_log_line  # noqa: E402
+from parser import parse_auth_log_line, parse_auth_log_line_with_reason  # noqa: E402
 
 
 def auth_line(timestamp: str = "Jul 11 09:15:01", invalid: bool = False) -> str:
@@ -72,6 +72,24 @@ class ParseAuthLogLineTests(unittest.TestCase):
     def test_unsupported_line(self) -> None:
         line = "Jul 11 09:22:00 webserver sudo: bob opened a root session"
         self.assertIsNone(parse_auth_log_line(line))
+
+    def test_rejection_reasons_cover_blank_and_invalid_ip_lines(self) -> None:
+        self.assertEqual(
+            parse_auth_log_line_with_reason("   "),
+            (None, "Blank line"),
+        )
+        invalid_ip = auth_line().replace("203.0.113.42", "999.0.0.1")
+        self.assertEqual(
+            parse_auth_log_line_with_reason(invalid_ip),
+            (None, "Malformed IP address"),
+        )
+
+    def test_raw_evidence_preserves_surrounding_content(self) -> None:
+        line = auth_line() + "   "
+        event = parse_auth_log_line(line)
+        self.assertIsNotNone(event)
+        assert event is not None
+        self.assertEqual(event["raw_message"], line)
 
 
 if __name__ == "__main__":

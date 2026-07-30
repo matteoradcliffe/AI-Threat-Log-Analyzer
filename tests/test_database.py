@@ -62,8 +62,8 @@ class DatabaseTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.temporary_directory = tempfile.TemporaryDirectory()
-        database_path = Path(self.temporary_directory.name) / "test.db"
-        self.connection = open_database(database_path)
+        self.database_path = Path(self.temporary_directory.name) / "test.db"
+        self.connection = open_database(self.database_path)
 
     def tearDown(self) -> None:
         self.connection.close()
@@ -261,6 +261,16 @@ class DatabaseTests(unittest.TestCase):
         create_alerts_table(self.connection)
         insert_alert(self.connection, make_alert())
         create_alert_summaries_table(self.connection)
+        self.assertEqual(len(get_all_alerts(self.connection)), 1)
+
+    def test_records_persist_after_database_reconnect(self) -> None:
+        create_auth_events_table(self.connection)
+        create_alerts_table(self.connection)
+        insert_auth_event(self.connection, make_event())
+        insert_alert(self.connection, make_alert())
+        self.connection.close()
+        self.connection = open_database(self.database_path)
+        self.assertEqual(len(get_all_auth_events(self.connection)), 1)
         self.assertEqual(len(get_all_alerts(self.connection)), 1)
 
 

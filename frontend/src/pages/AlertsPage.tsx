@@ -163,7 +163,7 @@ export function AlertsPage({ refreshToken, onNotify }: AlertsPageProps) {
         <span className="result-count">{visibleAlerts.length} shown</span>
       </div>
 
-      <form className="filter-panel" onSubmit={applyFilters}>
+      <form className="filter-panel" onSubmit={applyFilters} noValidate>
         <label className="search-field">
           <span>Search alerts</span>
           <input

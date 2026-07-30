@@ -8,6 +8,7 @@ import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
+from werkzeug.datastructures import MultiDict
 
 
 SRC_DIRECTORY = Path(__file__).resolve().parent.parent / "src"
@@ -129,6 +130,7 @@ class ApiTests(unittest.TestCase):
         response = self.client.get("/api/events")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.get_json()["data"]), 5)
+        self.assertEqual(response.get_json()["data"][0]["username"], "dave")
 
         filtered = self.client.get(
             "/api/events",
@@ -160,6 +162,10 @@ class ApiTests(unittest.TestCase):
         response = self.client.get("/api/alerts")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.get_json()["data"]), 2)
+        self.assertEqual(
+            response.get_json()["data"][0]["alert_type"],
+            "invalid_user_enumeration",
+        )
 
         filtered = self.client.get(
             "/api/alerts",
@@ -220,6 +226,19 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(second_data["detected_count"], 3)
         self.assertEqual(second_data["inserted_count"], 0)
 
+    def test_detection_route_rejects_unexpected_request_bodies(self) -> None:
+        responses = (
+            self.client.post(
+                "/api/detections/run", data="unexpected", content_type="text/plain"
+            ),
+            self.client.post(
+                "/api/detections/run", data="{", content_type="application/json"
+            ),
+            self.client.post("/api/detections/run", json={"threshold": 1}),
+        )
+        for response in responses:
+            self.assert_error(response, 400)
+
     def test_creating_local_summary_defaults_to_local_and_deduplicates(self) -> None:
         first = self.client.post("/api/alerts/1/summarize")
         first_data = first.get_json()["data"]
@@ -278,6 +297,8 @@ class ApiTests(unittest.TestCase):
             "/api/alerts?alert_type=unknown",
             "/api/alerts?source_ip=invalid",
             "/api/events?unknown=value",
+            "/api/events?limit=1&limit=2",
+            "/api/alerts?severity=high&severity=medium",
         )
         for url in requests:
             with self.subTest(url=url):
@@ -423,6 +444,33 @@ class ApiTests(unittest.TestCase):
                     "file": (io.BytesIO(valid), "valid_auth.log"),
                     "run_detections": "maybe",
                 },
+                content_type="multipart/form-data",
+            ),
+            400,
+        )
+        self.assert_error(
+            self.client.post(
+                "/api/imports",
+                data=MultiDict(
+                    [
+                        ("file", (io.BytesIO(b"text"), "one.log")),
+                        ("file", (io.BytesIO(b"text"), "two.log")),
+                    ]
+                ),
+                content_type="multipart/form-data",
+            ),
+            400,
+        )
+        self.assert_error(
+            self.client.post(
+                "/api/imports",
+                data=MultiDict(
+                    [
+                        ("file", (io.BytesIO(valid), "valid_auth.log")),
+                        ("run_detections", "true"),
+                        ("run_detections", "false"),
+                    ]
+                ),
                 content_type="multipart/form-data",
             ),
             400,

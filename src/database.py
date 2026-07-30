@@ -580,6 +580,7 @@ def get_events_filtered(
     start_time: str | None = None,
     end_time: str | None = None,
     limit: int | None = None,
+    newest_first: bool = False,
 ) -> list[StoredAuthEvent]:
     """Retrieve events matching all supplied filters using SQL parameters."""
     clauses: list[str] = []
@@ -600,7 +601,8 @@ def get_events_filtered(
         parameters.append(end_time)
 
     where_clause = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    query = f"{_EVENT_SELECT} {where_clause} ORDER BY id"
+    direction = "DESC" if newest_first else "ASC"
+    query = f"{_EVENT_SELECT} {where_clause} ORDER BY id {direction}"
     if limit is not None:
         query += " LIMIT ?"
         parameters.append(limit)
@@ -745,6 +747,7 @@ def get_alerts_filtered(
     start_time: str | None = None,
     end_time: str | None = None,
     limit: int | None = None,
+    newest_first: bool = False,
 ) -> list[StoredAlert]:
     """Retrieve alerts matching all supplied filters using SQL parameters."""
     clauses: list[str] = []
@@ -767,7 +770,8 @@ def get_alerts_filtered(
         parameters.append(end_time)
 
     where_clause = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    query = f"{_ALERT_SELECT} {where_clause} ORDER BY id"
+    direction = "DESC" if newest_first else "ASC"
+    query = f"{_ALERT_SELECT} {where_clause} ORDER BY id {direction}"
     if limit is not None:
         query += " LIMIT ?"
         parameters.append(limit)

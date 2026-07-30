@@ -33,6 +33,7 @@ vi.mock("../services/api", () => apiMocks);
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.history.replaceState({}, "", "/");
   apiMocks.getHealth.mockResolvedValue({ status: "ok" });
   apiMocks.getStats.mockResolvedValue(statsFixture);
   apiMocks.getAlerts.mockResolvedValue([alertFixture]);
@@ -51,6 +52,27 @@ beforeEach(() => {
 });
 
 describe("dashboard", () => {
+  it("restores direct routes and keeps browser history in sync", async () => {
+    window.history.replaceState({}, "", "/events");
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByRole("heading", { name: "Events" }))
+      .toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Events" }))
+      .toHaveAttribute("aria-current", "page");
+
+    await user.click(screen.getByRole("button", { name: "Import Logs" }));
+    expect(window.location.pathname).toBe("/imports");
+    expect(await screen.findByRole("heading", { name: "Import Logs" }))
+      .toBeInTheDocument();
+
+    window.history.replaceState({}, "", "/alerts");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(await screen.findByRole("heading", { name: "Alerts" }))
+      .toBeInTheDocument();
+  });
+
   it("renders dashboard statistics", async () => {
     render(<App />);
 
@@ -122,6 +144,23 @@ describe("alert investigations", () => {
     ).toBeInTheDocument();
   });
 
+  it("opens from the keyboard, traps focus, and restores the alert row", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Alerts" }));
+    const row = await screen.findByRole("row", { name: "Open alert 1" });
+    row.focus();
+    await user.keyboard("{Enter}");
+
+    const close = screen.getByRole("button", { name: "Close alert details" });
+    expect(close).toHaveFocus();
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    expect(document.activeElement).not.toBe(document.body);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(row).toHaveFocus();
+  });
+
   it("generates and displays a local summary", async () => {
     const user = userEvent.setup();
     apiMocks.getAlert.mockResolvedValue({
@@ -179,6 +218,33 @@ describe("alert investigations", () => {
     expect(
       screen.getByRole("link", { name: "Open official source" })
     ).toHaveAttribute("href", "https://attack.mitre.org/techniques/T1110/");
+  });
+
+  it("renders unsafe enrichment URLs as text without links", async () => {
+    const user = userEvent.setup();
+    const unsafeEnrichment = {
+      ...enrichmentFixture,
+      mitre_techniques: enrichmentFixture.mitre_techniques.map((item) => ({
+        ...item,
+        source_url: "javascript:alert(1)",
+      })),
+      citations: enrichmentFixture.citations.map((item) => ({
+        ...item,
+        source_url: "file:///etc/passwd",
+      })),
+    };
+    apiMocks.getAlerts.mockResolvedValue([
+      { ...alertFixture, enrichment: unsafeEnrichment },
+    ]);
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Alerts" }));
+    await user.click(await screen.findByRole("row", { name: "Open alert 1" }));
+
+    expect(screen.getByText("T1110 Brute Force")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: "Open official source" }),
+    ).not.toBeInTheDocument();
+    expect(document.querySelector('a[href^="javascript:"]')).toBeNull();
   });
 
   it("shows the enrichment loading state", async () => {
@@ -239,6 +305,22 @@ describe("log imports", () => {
     ).toHaveTextContent("Detections were run.");
     expect(screen.getByRole("button", { name: "Open Events" })).toBeInTheDocument();
     expect(apiMocks.getImports).toHaveBeenCalled();
+  });
+
+  it("honors detection opt-out and formats larger selected files", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Import Logs" }));
+    const file = new File([new Uint8Array(2 * 1024 * 1024)], "large-valid.log", {
+      type: "text/plain",
+    });
+    await user.upload(screen.getByLabelText("Authentication log file"), file);
+    expect(screen.getByText("2.0 MB")).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("checkbox", { name: "Run detections after import" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Upload and import" }));
+    expect(apiMocks.uploadLog).toHaveBeenCalledWith(file, false, 2026);
   });
 
   it("supports drag and drop, processing state, and duplicate results", async () => {
@@ -335,6 +417,22 @@ describe("event investigations and detection controls", () => {
         }),
       ),
     );
+  });
+
+  it("rejects invalid event limits without making a request", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Events" }));
+    await screen.findByText("alice");
+    apiMocks.getEvents.mockClear();
+    const limit = screen.getByRole("spinbutton", { name: "Limit" });
+    await user.clear(limit);
+    await user.type(limit, "0");
+    await user.click(screen.getByRole("button", { name: "Apply filters" }));
+    expect(
+      screen.getByText("Limit must be a whole number between 1 and 1000."),
+    ).toBeInTheDocument();
+    expect(apiMocks.getEvents).not.toHaveBeenCalled();
   });
 
   it("runs detections, reports counts, and refreshes dashboard data", async () => {

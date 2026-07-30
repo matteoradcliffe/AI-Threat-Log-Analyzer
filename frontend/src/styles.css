@@ -288,6 +288,7 @@ button:disabled {
 .page-stack,
 .page-section {
   display: grid;
+  min-width: 0;
   gap: 22px;
 }
 
@@ -491,6 +492,7 @@ button:disabled {
 
 .table-card,
 .filter-panel {
+  min-width: 0;
   border-radius: 12px;
 }
 
@@ -905,12 +907,14 @@ td {
 
 .import-layout {
   display: grid;
+  min-width: 0;
   grid-template-columns: 1.1fr 0.9fr;
   gap: 18px;
 }
 
 .import-card {
   display: grid;
+  min-width: 0;
   gap: 18px;
   padding: 20px;
   border: 1px solid var(--border);
@@ -938,6 +942,12 @@ td {
 
 .drop-zone strong {
   color: #e4ebf7;
+}
+
+.drop-zone strong,
+.drop-zone span {
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .selected-file,

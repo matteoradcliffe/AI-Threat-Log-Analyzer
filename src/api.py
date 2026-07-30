@@ -235,9 +235,7 @@ def _validate_empty_json_body() -> None:
     except BadRequest as error:
         raise RequestValidationError("Request body contains invalid JSON") from error
     if body != {}:
-        raise RequestValidationError(
-            "Knowledge ingestion does not accept request options or filesystem paths"
-        )
+        raise RequestValidationError("This endpoint does not accept request options")
 
 
 def _parse_form_boolean(name: str, default: bool) -> bool:
@@ -348,6 +346,7 @@ def create_app(database_path: str | Path | None = None) -> Flask:
                 start_time=start_time,
                 end_time=end_time,
                 limit=limit,
+                newest_first=True,
             )
         return _success(events)
 
@@ -395,6 +394,7 @@ def create_app(database_path: str | Path | None = None) -> Flask:
                 start_time=start_time,
                 end_time=end_time,
                 limit=limit,
+                newest_first=True,
             )
         return _success(alerts)
 
@@ -411,6 +411,7 @@ def create_app(database_path: str | Path | None = None) -> Flask:
 
     @app.post("/api/detections/run")
     def run_detections() -> tuple[Response, int]:
+        _validate_empty_json_body()
         with closing(open_database(app.config["DATABASE_PATH"])) as connection:
             alerts_by_type = run_all_detections(connection)
             detected_alerts = [
@@ -556,6 +557,16 @@ def create_app(database_path: str | Path | None = None) -> Flask:
             )
         if set(request.files) - {"file"}:
             raise RequestValidationError("Only one file field named file is supported")
+        repeated_form_fields = [
+            name for name in request.form if len(request.form.getlist(name)) > 1
+        ]
+        if repeated_form_fields:
+            raise RequestValidationError(
+                "Form field(s) must not be repeated: "
+                + ", ".join(sorted(repeated_form_fields))
+            )
+        if len(request.files.getlist("file")) > 1:
+            raise RequestValidationError("Only one uploaded file is supported")
         uploaded = request.files.get("file")
         if uploaded is None or not uploaded.filename:
             raise RequestValidationError("A file upload is required")

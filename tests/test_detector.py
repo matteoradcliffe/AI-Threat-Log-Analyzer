@@ -11,7 +11,9 @@ SRC_DIRECTORY = Path(__file__).resolve().parent.parent / "src"
 sys.path.insert(0, str(SRC_DIRECTORY))
 
 from database import (  # noqa: E402
+    create_alerts_table,
     create_auth_events_table,
+    insert_alerts,
     insert_auth_events,
     open_database,
 )
@@ -20,6 +22,7 @@ from detector import (  # noqa: E402
     detect_password_spraying,
     detect_ssh_brute_force,
     detect_successful_login_after_failures,
+    run_all_detections,
 )
 from parser import AuthEvent  # noqa: E402
 
@@ -259,6 +262,26 @@ class InvalidUserEnumerationTests(DetectorTestCase):
             ),
             1,
         )
+
+
+class DetectionIntegrationTests(DetectorTestCase):
+    def test_overlapping_rules_and_reruns_preserve_alert_identity(self) -> None:
+        self.store(
+            [
+                make_event(1, 0, username="alice"),
+                make_event(2, 1, username="bob"),
+                make_event(3, 2, username="carol"),
+            ]
+        )
+        create_alerts_table(self.connection)
+        detected = run_all_detections(self.connection)
+        self.assertEqual(len(detected["ssh_brute_force"]), 1)
+        self.assertEqual(len(detected["password_spraying"]), 1)
+        flattened = [alert for alerts in detected.values() for alert in alerts]
+        self.assertEqual(insert_alerts(self.connection, flattened), 2)
+        rerun = run_all_detections(self.connection)
+        rerun_flattened = [alert for alerts in rerun.values() for alert in alerts]
+        self.assertEqual(insert_alerts(self.connection, rerun_flattened), 0)
 
 
 if __name__ == "__main__":

@@ -17,7 +17,19 @@ FROM nginx:1.30.4-alpine3.24
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
 
-EXPOSE 80
+RUN chown -R nginx:nginx \
+    /usr/share/nginx/html \
+    /var/cache/nginx \
+    /var/run \
+    /etc/nginx/conf.d \
+    && sed -i \
+        -e '/^user  nginx;/d' \
+        -e 's#^pid .*;#pid /tmp/nginx.pid;#' \
+        /etc/nginx/nginx.conf
+
+USER nginx
+
+EXPOSE 8080
 
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=5 \
-    CMD wget --quiet --tries=1 --output-document=/dev/null http://127.0.0.1/healthz || exit 1
+    CMD wget --quiet --tries=1 --output-document=/dev/null http://127.0.0.1:8080/healthz || exit 1

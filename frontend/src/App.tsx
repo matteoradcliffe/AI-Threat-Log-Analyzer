@@ -11,8 +11,23 @@ import { getErrorMessage, getHealth, runDetections } from "./services/api";
 import type { NotificationMessage, PageName } from "./types";
 import "./styles.css";
 
+const PAGE_PATHS: Record<PageName, string> = {
+  dashboard: "/",
+  alerts: "/alerts",
+  events: "/events",
+  imports: "/imports",
+};
+
+function pageFromPath(pathname: string): PageName {
+  const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  const match = Object.entries(PAGE_PATHS).find(([, path]) => path === normalized);
+  return match ? (match[0] as PageName) : "dashboard";
+}
+
 export default function App() {
-  const [page, setPage] = useState<PageName>("dashboard");
+  const [page, setPage] = useState<PageName>(() =>
+    pageFromPath(window.location.pathname),
+  );
   const [apiOnline, setApiOnline] = useState<boolean | null>(null);
   const [runningDetections, setRunningDetections] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
@@ -30,6 +45,20 @@ export default function App() {
   useEffect(() => {
     void checkHealth();
   }, [checkHealth]);
+
+  useEffect(() => {
+    const onPopState = () => setPage(pageFromPath(window.location.pathname));
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  const navigate = useCallback((nextPage: PageName) => {
+    const path = PAGE_PATHS[nextPage];
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, "", path);
+    }
+    setPage(nextPage);
+  }, []);
 
   async function handleRunDetections() {
     setRunningDetections(true);
@@ -61,7 +90,7 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <Sidebar activePage={page} onNavigate={setPage} />
+      <Sidebar activePage={page} onNavigate={navigate} />
       <div className="workspace">
         <TopHeader
           page={page}
@@ -71,7 +100,7 @@ export default function App() {
         />
         <main className="main-content">
           {page === "dashboard" && (
-            <DashboardPage refreshToken={refreshToken} onNavigate={setPage} />
+            <DashboardPage refreshToken={refreshToken} onNavigate={navigate} />
           )}
           {page === "alerts" && (
             <AlertsPage refreshToken={refreshToken} onNotify={setNotification} />
@@ -81,7 +110,7 @@ export default function App() {
             <ImportLogsPage
               refreshToken={refreshToken}
               onImported={handleImportCompleted}
-              onNavigate={setPage}
+              onNavigate={navigate}
               onNotify={setNotification}
             />
           )}
