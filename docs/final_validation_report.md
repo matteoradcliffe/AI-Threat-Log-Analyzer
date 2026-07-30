@@ -1,116 +1,108 @@
-# Milestone 13 validation report
+# Version 1.0 / Milestone 14 validation report
 
 Date: 2026-07-29
 
-Branch: `codex/milestone-13-final-stabilization`
+Implementation branch: `codex/milestone-14-auth-rbac`
 
-## Environment and commands
+## Release scope
 
-Validation ran on Windows in PowerShell with Python 3.14, Node.js 22, Docker
-Desktop/Compose v2, and Playwright 1.61.1. The container runtime used the pinned
-Python 3.13, Node 22, and Nginx 1.30 images.
+Milestone 14 adds local authentication, Viewer/Analyst/Admin permissions,
+server-side session hashes, HttpOnly/SameSite cookies, session-bound CSRF,
+lockout/expiry/revocation, interactive user/session CLI tools, Admin user and
+audit interfaces, complete API protection, and audit records for authentication
+and existing mutations. No Milestone 15 work was started.
 
-Primary commands were:
+## Security design
 
-```text
-python -m unittest discover -s tests -v
-python -m compileall -q src tests
-npm test -- --run
-npm run build
-npm run test:e2e
-docker compose config --quiet
-docker compose up -d --build
-git diff --check
-python -m pip check
-npm audit --audit-level=high
-```
-
-## Scope audit
-
-Milestones 1–12 were traced from parser input through SQLite, detectors, CLI,
-API, React UI, local/AI explanations, cited knowledge retrieval, upload history,
-and containers. The implementation matches the planned product boundaries.
-
-## Stabilization fixes
-
-- Browser paths now preserve page state across refresh, history, and direct
-  links.
-- Dashboard recent alerts now query newest records rather than the oldest
-  limited rows.
-- Narrow import layouts no longer overflow horizontally.
-- Dialogs trap keyboard focus, close with Escape, and restore opener focus.
-- Client forms show their own friendly validation instead of browser-native
-  interruptions.
-- Multi-megabyte upload sizes display in MiB.
-- Detection-run bodies and repeated query, form, or file fields are rejected.
-- Nginx now runs unprivileged on port 8080; configurable loopback host ports and
-  volume names support isolated testing.
-
-Every behavior fix has automated regression coverage.
+- Werkzeug salted scrypt password hashing; passwords are never stored or
+  accepted as ordinary CLI arguments.
+- `secrets.token_urlsafe` session/CSRF values; SQLite stores SHA-256 hashes.
+- Pre-login and authenticated CSRF bindings.
+- Idle and absolute expiry plus logout, password, deactivation, and manual
+  revocation.
+- Generic login errors and configurable temporary lockout.
+- Central named-permission map and route-inventory enforcement.
+- Final active Admin protection.
+- Secret-key stripping and value bounds for audit metadata.
+- Exact optional CORS origin; credentialed wildcard rejected.
 
 ## Automated results
 
-Final counts are recorded after the release commands complete:
+- Backend: 136 tests passed.
+- Frontend: 33 Vitest/React/API-service tests passed.
+- Playwright: 34 passed across Chromium, Firefox, and WebKit; 2 duplicate
+  non-Chromium clean-install checks intentionally skipped.
+- Python compilation and `pip check`: passed.
+- TypeScript/Vite production build: passed.
+- `npm audit`: zero known vulnerabilities.
+- Docker Compose configuration, image builds, health checks, and proxy: passed.
 
-- Python tests: 116 passed
-- React tests: 21 passed
-- Playwright: 13 passed, 2 intentionally skipped (the clean-database assertion
-  runs once in Chromium); Chromium 5, Firefox 4, WebKit 4
-- TypeScript production build: passed
-- Python compile check: passed
-- Docker build and health checks: passed
+All external AI/network provider calls remained mocked; local explanation paths
+were used.
 
-## Manual browser audit
+## Real issues found and fixed
 
-The in-app browser opened the live dashboard, confirmed API connectivity,
-visited direct investigation routes, reviewed alert evidence, and exercised the
-dialog keyboard behavior. Escape closed alert details and focus returned to the
-originating alert row. The real-browser flow also uploaded a log, viewed events
-and alerts, reran detections, created and refreshed a local summary and local
-enrichment, displayed ATT&CK context and safe citations, and checked unexpected
-console/page errors. No real AI request was made.
+- Old API tests bypassed the new auth boundary; the fixture now creates a
+  runtime Admin and uses the real CSRF/cookie flow.
+- The authenticated React bootstrap initially called `/auth/me` for signed-out
+  users, causing expected 401 console noise. It now uses the public CSRF
+  handshake’s authenticated state first.
+- Older component tests clicked navigation before async session bootstrap
+  finished; readiness is now explicit.
+- Admin navigation overflowed at narrow mobile widths; the navigation bar now
+  scrolls internally without document overflow.
+- Overlapping unfiltered/filtered alert requests could let a stale response
+  overwrite the newest filters; a request serial discards stale completions.
+- Admin session/password dialogs lacked complete keyboard handling; Escape,
+  focus trap, and opener restoration were added.
+- Password reset initially relied on a browser prompt; it now uses a masked,
+  accessible application dialog.
+- Browser selectors ambiguous between navigation/action labels were tightened.
+
+Each behavior has regression coverage.
+
+## Browser and role validation
+
+Real browsers verified unauthenticated return-to-login, Viewer read-only
+controls/direct Admin denial, Analyst upload/detection/local
+summary/enrichment, Admin user management/audit visibility, logout invalidation,
+missing-CSRF rejection, temporary lockout, password-change revocation across
+two sessions, direct protected routes, and desktop/tablet/mobile overflow.
+
+No real AI request was made.
 
 ## Docker and persistence
 
-Both production services ran healthy. Backend UID was 999; frontend UID was 101.
-The backend command was Gunicorn and the frontend image declared user `nginx`.
-Direct `/`, `/events`, `/alerts`, `/imports`, and proxied `/api/health` requests
-returned 200. Event/alert totals matched after `docker compose down` and
-recreation with the same named volume. Image scans found no `.env`, test,
-upload, or `node_modules` artifacts, and no frontend source tree.
+Validation used an isolated Compose project, alternate loopback ports, and a
+disposable named volume. Backend and frontend ran healthy as non-root users;
+Gunicorn served Flask, Nginx served/proxied React, Flask debug remained false,
+and same-origin cookies/CSRF worked through Nginx.
 
-## Performance and repeated-request smoke results
+Events, alerts, imports, users, password hashes, sessions/revocations, audit
+records, knowledge, summaries, and enrichment survived container recreation
+with the same volume. No default Admin was created: setup used the interactive
+CLI. Image/file audits found no `.env`, credentials, tests, test output,
+databases, uploads, or frontend source in production images.
 
-On the audit workstation:
+## Knowledge and AI boundaries
 
-| Input | Import | Detection | Duplicate re-import |
-|---:|---:|---:|---:|
-| 1,000 lines | 0.107 s | 0.014 s | 0.037 s |
-| 10,000 lines | 0.235 s | 0.101 s | 0.254 s |
+The bundled MITRE ATT&CK, CISA, and NIST JSON records retain source, identifier,
+license, and import metadata. Retrieval is local lexical FTS5 over this small
+curated corpus. ATT&CK mappings indicate related behavior, not proof. AI is
+optional, explanation-only, and requires analyst validation.
 
-All lines parsed, all duplicate events were recognized, and the deliberately
-distributed fixture produced no alerts. A batch of 500 concurrent API reads
-completed successfully in 2.032 seconds (about 246 requests/second), with no
-SQLite lock errors. Observed backend memory changed from 48.93 MiB to
-49.28 MiB and frontend memory from 17.30 MiB to 17.18 MiB. These are local smoke
-figures, not production benchmarks. A separate 100-request concurrent knowledge
-search batch also completed without failure in 0.376 seconds.
+## Remaining limitations
 
-## Security review
+Version 1.0 is a portfolio and local/trusted-network platform. Authentication
+does not replace TLS; `COOKIE_SECURE=true` and HTTPS termination are required
+outside loopback use. SQLite/single-worker topology limits multi-instance
+production scalability. Only selected OpenSSH password lines are supported and
+syslog input requires an operator-supplied year. There is no public
+registration, OAuth, email recovery, automated blocking, live collection, or
+autonomous remediation.
 
-Verified parameterized SQL, request allowlists, numeric/time/type validation,
-safe multipart handling, upload caps and strict UTF-8 parsing, basename-only
-filenames, duplicate protection, generic errors, exact-origin CORS, loopback
-Docker publishing, non-root containers, disabled production debug mode, no
-committed secrets, no external calls in tests, and AI isolation from detection.
-`pip check` found no broken Python requirements and `npm audit` reported zero
-known vulnerabilities in the locked frontend dependency tree.
+## Release conclusion
 
-## Release limitations
-
-The application is release-ready as a small trusted-network investigation tool.
-It is not an internet-facing multi-tenant service: it has no authentication,
-authorization, TLS, distributed queue, or automated response. It supports a
-focused subset of OpenSSH password logs, requires an explicit year for syslog
-input, uses a single-host SQLite/Gunicorn topology, and offers a small lexical
-local knowledge corpus. AI and ATT&CK context require analyst verification.
+Milestone 14 and Version 1.0 are complete once the documented commit is pushed,
+merged to `main`, critical checks pass on `main`, and annotated tag `v1.0.0` is
+pushed. The repository must then remain clean with no further feature milestone.

@@ -1,4 +1,11 @@
 import { expect, test } from "@playwright/test";
+import {
+  apiMutation,
+  hasAdminCredentials,
+  login
+} from "./helpers";
+
+test.skip(!hasAdminCredentials, "Set runtime E2E Admin credentials.");
 
 function uniqueLog(): {
   content: string;
@@ -29,19 +36,20 @@ function uniqueLog(): {
 }
 
 test("complete import-to-investigation journey persists and deduplicates", async ({
-  page,
-  request
+  page
 }) => {
   const consoleErrors: string[] = [];
   page.on("console", (message) => {
     if (message.type() === "error") consoleErrors.push(message.text());
   });
-  await request.post("/api/knowledge/ingest");
-  const baselineResponse = await request.get("/api/stats");
+  await login(page);
+  const ingestion = await apiMutation(page, "/api/knowledge/ingest");
+  expect(ingestion.ok()).toBe(true);
+  await page.reload();
+  const baselineResponse = await page.request.get("/api/stats");
   const baseline = (await baselineResponse.json()).data;
   const log = uniqueLog();
 
-  await page.goto("/");
   await expect(page.getByText("API connected")).toBeVisible();
   await expect(
     page.getByRole("article").filter({ hasText: "Total events" }).getByRole("strong")
@@ -108,7 +116,7 @@ test("complete import-to-investigation journey persists and deduplicates", async
     .toBeVisible();
   await page.getByRole("button", { name: "Close alert details" }).click();
   const statsBeforeDuplicate = (
-    await (await request.get("/api/stats")).json()
+    await (await page.request.get("/api/stats")).json()
   ).data;
 
   await page.getByRole("button", { name: "Import Logs" }).click();
@@ -125,7 +133,7 @@ test("complete import-to-investigation journey persists and deduplicates", async
     page.locator(".import-result-grid div").filter({ hasText: "New alerts" })
   ).toContainText("0");
   const statsAfterDuplicate = (
-    await (await request.get("/api/stats")).json()
+    await (await page.request.get("/api/stats")).json()
   ).data;
   expect(statsAfterDuplicate.total_alerts).toBe(statsBeforeDuplicate.total_alerts);
 
@@ -133,7 +141,7 @@ test("complete import-to-investigation journey persists and deduplicates", async
   await expect(page.getByText("API connected")).toBeVisible();
   await page.getByRole("button", { name: "Import Logs" }).click();
   await expect(page.getByText("e2e-auth.log").first()).toBeVisible();
-  const persisted = await request.get("/api/stats");
+  const persisted = await page.request.get("/api/stats");
   expect((await persisted.json()).data.total_events).toBe(
     baseline.total_events + 4
   );
@@ -141,10 +149,9 @@ test("complete import-to-investigation journey persists and deduplicates", async
 });
 
 test("invalid, empty, oversized, mixed, and unavailable states are safe", async ({
-  page,
-  request
+  page
 }) => {
-  await page.goto("/");
+  await login(page);
   await page.getByRole("button", { name: "Import Logs" }).click();
   await page.getByLabel("Authentication log file").setInputFiles({
     name: "invalid.csv",
@@ -160,7 +167,7 @@ test("invalid, empty, oversized, mixed, and unavailable states are safe", async 
   });
   await expect(page.getByText("The selected file is empty.")).toBeVisible();
 
-  const oversized = await request.post("/api/imports", {
+  const oversized = await apiMutation(page, "/api/imports", {
     multipart: {
       file: {
         name: "oversized.log",
@@ -170,6 +177,7 @@ test("invalid, empty, oversized, mixed, and unavailable states are safe", async 
     }
   });
   expect(oversized.status()).toBe(413);
+  await page.reload();
 
   const mixedPid = Date.now() % 900000;
   const mixed = [
@@ -191,5 +199,6 @@ test("invalid, empty, oversized, mixed, and unavailable states are safe", async 
 
   await page.route("**/api/**", (route) => route.abort());
   await page.reload();
-  await expect(page.getByText("API unavailable", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  await expect(page.getByText(/API unavailable/).first()).toBeVisible();
 });

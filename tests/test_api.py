@@ -2,6 +2,7 @@
 
 import io
 import os
+import secrets
 import sys
 import tempfile
 import unittest
@@ -16,12 +17,15 @@ FIXTURE_DIRECTORY = Path(__file__).resolve().parent / "fixtures"
 sys.path.insert(0, str(SRC_DIRECTORY))
 
 from api import create_app  # noqa: E402
+from auth import format_utc, hash_password, load_auth_config, normalize_username, utc_now  # noqa: E402
 from database import (  # noqa: E402
     Alert,
     create_alerts_table,
+    create_authentication_tables,
     create_auth_events_table,
     insert_alerts,
     insert_auth_events,
+    insert_user,
     open_database,
 )
 from parser import AuthEvent  # noqa: E402
@@ -67,6 +71,32 @@ def make_alert(
     }
 
 
+class _AuthenticatedClient:
+    """Attach the session-bound CSRF header to state-changing test requests."""
+
+    def __init__(self, client: object, csrf_token: str) -> None:
+        self._client = client
+        self._csrf_token = csrf_token
+
+    def get(self, *args: object, **kwargs: object) -> object:
+        return self._client.get(*args, **kwargs)
+
+    def post(self, *args: object, **kwargs: object) -> object:
+        headers = dict(kwargs.pop("headers", {}) or {})
+        headers.setdefault("X-CSRF-Token", self._csrf_token)
+        return self._client.post(*args, headers=headers, **kwargs)
+
+    def patch(self, *args: object, **kwargs: object) -> object:
+        headers = dict(kwargs.pop("headers", {}) or {})
+        headers.setdefault("X-CSRF-Token", self._csrf_token)
+        return self._client.patch(*args, headers=headers, **kwargs)
+
+    def delete(self, *args: object, **kwargs: object) -> object:
+        headers = dict(kwargs.pop("headers", {}) or {})
+        headers.setdefault("X-CSRF-Token", self._csrf_token)
+        return self._client.delete(*args, headers=headers, **kwargs)
+
+
 class ApiTests(unittest.TestCase):
     """Exercise API reads, filters, writes, validation, stats, and errors."""
 
@@ -76,6 +106,7 @@ class ApiTests(unittest.TestCase):
         connection = open_database(self.database_path)
         create_auth_events_table(connection)
         create_alerts_table(connection)
+        create_authentication_tables(connection)
         insert_auth_events(
             connection,
             [
@@ -98,13 +129,35 @@ class ApiTests(unittest.TestCase):
                 ),
             ],
         )
+        self.admin_password = secrets.token_urlsafe(24)
+        insert_user(
+            connection,
+            username="test-admin",
+            normalized_username=normalize_username("test-admin"),
+            display_name="Test Administrator",
+            password_hash=hash_password(
+                self.admin_password, load_auth_config({})
+            ),
+            role="admin",
+            now=format_utc(utc_now()),
+        )
         connection.close()
 
         self.environment = patch.dict(os.environ, {"FRONTEND_ORIGIN": ""})
         self.environment.start()
         self.app = create_app(self.database_path)
         self.app.config["TESTING"] = True
-        self.client = self.app.test_client()
+        self.raw_client = self.app.test_client()
+        csrf_response = self.raw_client.get("/api/auth/csrf")
+        login_csrf = csrf_response.get_json()["data"]["csrf_token"]
+        login = self.raw_client.post(
+            "/api/auth/login",
+            json={"username": "test-admin", "password": self.admin_password},
+            headers={"X-CSRF-Token": login_csrf},
+        )
+        self.assertEqual(login.status_code, 200)
+        self.csrf_token = login.get_json()["data"]["csrf_token"]
+        self.client = _AuthenticatedClient(self.raw_client, self.csrf_token)
 
     def tearDown(self) -> None:
         self.environment.stop()

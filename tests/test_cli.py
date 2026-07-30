@@ -1,6 +1,7 @@
 """Integration tests for the command-line investigation interface."""
 
 import io
+import secrets
 import sys
 import tempfile
 import unittest
@@ -18,9 +19,14 @@ from database import (  # noqa: E402
     Alert,
     create_alert_summaries_table,
     create_alerts_table,
+    create_authentication_tables,
     create_auth_events_table,
+    get_audit_events,
     get_alert_summary,
     get_alerts,
+    get_auth_session_by_id,
+    get_user_by_normalized_username,
+    insert_auth_session,
     insert_alerts,
     insert_auth_events,
     open_database,
@@ -301,6 +307,165 @@ class CliTests(unittest.TestCase):
             )
         self.assertEqual(exit_code, 1)
         self.assertIn("Missing AI configuration", errors.getvalue())
+
+    def test_cli_creates_and_lists_users_without_exposing_passwords(self) -> None:
+        password = f"Runtime-{secrets.token_urlsafe(18)}"
+        with patch("cli.getpass.getpass", side_effect=[password, password]):
+            output = self.run_cli(
+                [
+                    "users",
+                    "create",
+                    "--username",
+                    "Admin.One",
+                    "--display-name",
+                    "Administrator",
+                    "--role",
+                    "admin",
+                ]
+            )
+        self.assertIn("Created admin user Admin.One", output)
+        self.assertNotIn(password, output)
+        listed = self.run_cli(["users", "list"])
+        self.assertIn("Admin.One", listed)
+        self.assertIn("Administrator", listed)
+        self.assertNotIn("password", listed.casefold())
+
+        connection = open_database(self.database_path)
+        try:
+            user = get_user_by_normalized_username(connection, "admin.one")
+            self.assertIsNotNone(user)
+            self.assertNotEqual(user["password_hash"], password)
+            audit = get_audit_events(connection, action="user_creation")
+            self.assertEqual(len(audit), 1)
+            self.assertNotIn(password, str(audit))
+        finally:
+            connection.close()
+
+    def test_cli_rejects_case_insensitive_duplicate_and_final_admin_change(
+        self,
+    ) -> None:
+        first_password = f"Runtime-{secrets.token_urlsafe(18)}"
+        with patch(
+            "cli.getpass.getpass",
+            side_effect=[first_password, first_password],
+        ):
+            self.run_cli(
+                [
+                    "users",
+                    "create",
+                    "--username",
+                    "RootAdmin",
+                    "--display-name",
+                    "Root Administrator",
+                    "--role",
+                    "admin",
+                ]
+            )
+
+        duplicate_errors = io.StringIO()
+        duplicate_password = f"Runtime-{secrets.token_urlsafe(18)}"
+        with (
+            patch(
+                "cli.getpass.getpass",
+                side_effect=[duplicate_password, duplicate_password],
+            ),
+            redirect_stderr(duplicate_errors),
+        ):
+            code = cli_main(
+                [
+                    "users",
+                    "create",
+                    "--username",
+                    "rootadmin",
+                    "--display-name",
+                    "Duplicate",
+                    "--role",
+                    "viewer",
+                ],
+                database_path=self.database_path,
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("already exists", duplicate_errors.getvalue())
+
+        demotion_errors = io.StringIO()
+        with redirect_stderr(demotion_errors):
+            code = cli_main(
+                [
+                    "users",
+                    "set-role",
+                    "--username",
+                    "RootAdmin",
+                    "--role",
+                    "analyst",
+                ],
+                database_path=self.database_path,
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("final active Admin", demotion_errors.getvalue())
+
+    def test_cli_resets_password_and_lists_and_revokes_sessions(self) -> None:
+        initial_password = f"Runtime-{secrets.token_urlsafe(18)}"
+        with patch(
+            "cli.getpass.getpass",
+            side_effect=[initial_password, initial_password],
+        ):
+            self.run_cli(
+                [
+                    "users",
+                    "create",
+                    "--username",
+                    "sessionuser",
+                    "--display-name",
+                    "Session User",
+                    "--role",
+                    "viewer",
+                ]
+            )
+        connection = open_database(self.database_path)
+        try:
+            create_authentication_tables(connection)
+            user = get_user_by_normalized_username(connection, "sessionuser")
+            self.assertIsNotNone(user)
+            session = insert_auth_session(
+                connection,
+                user_id=int(user["id"]),
+                token_hash=secrets.token_hex(32),
+                csrf_token_hash=secrets.token_hex(32),
+                now="2026-07-29T18:00:00Z",
+                idle_expires_at="2026-07-29T18:30:00Z",
+                absolute_expires_at="2026-07-30T06:00:00Z",
+                ip_address="127.0.0.1",
+                user_agent="CLI integration test",
+            )
+        finally:
+            connection.close()
+
+        listed = self.run_cli(
+            ["sessions", "list", "--username", "sessionuser"]
+        )
+        self.assertIn(str(session["id"]), listed)
+        self.assertIn("127.0.0.1", listed)
+        revoked = self.run_cli(
+            ["sessions", "revoke", "--session-id", str(session["id"])]
+        )
+        self.assertIn("revoked", revoked)
+
+        next_password = f"Runtime-{secrets.token_urlsafe(18)}"
+        with patch(
+            "cli.getpass.getpass",
+            side_effect=[next_password, next_password],
+        ):
+            reset = self.run_cli(
+                ["users", "reset-password", "--username", "sessionuser"]
+            )
+        self.assertNotIn(next_password, reset)
+        connection = open_database(self.database_path)
+        try:
+            stored = get_auth_session_by_id(connection, int(session["id"]))
+            self.assertIsNotNone(stored)
+            self.assertIsNotNone(stored["revoked_at"])
+        finally:
+            connection.close()
 
 
 if __name__ == "__main__":

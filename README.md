@@ -1,82 +1,62 @@
 # AI Threat Log Analyzer
 
-AI Threat Log Analyzer is an AI-assisted mini SIEM and portfolio-scale
-investigation tool for Linux OpenSSH authentication logs. It parses uploaded or
-local logs into structured events, runs deterministic detection rules, stores
-evidence in SQLite, and exposes the results through a CLI, REST API, and
-responsive React dashboard.
+AI Threat Log Analyzer Version 1.0 is a portfolio-scale mini SIEM for Linux
+OpenSSH authentication logs. It parses and normalizes evidence, runs four
+deterministic time-window rules, stores investigations in SQLite, and exposes a
+CLI, protected Flask API, and responsive React dashboard.
 
-AI is optional. Detection rules decide whether alerts exist; an LLM can only
-explain an already-stored alert or retrieved evidence. The application remains
-fully usable offline with rule-based summaries and local retrieval.
+AI is optional. Rule-based detectors alone decide whether alerts exist and
+assign severity. Local summaries and cited local enrichment work offline; an
+environment-configured LLM can only explain evidence that already exists.
 
-## What it does
+## Version 1.0 features
 
-- Parses accepted and failed OpenSSH password events, including invalid users.
-- Normalizes syslog timestamps with an explicit operator-selected year.
-- Prevents duplicate events, alerts, summaries, imports, and enrichments.
-- Detects SSH brute force, password spraying, successful login after failures,
-  and invalid-user enumeration with configurable time-windowed rules.
-- Filters events and alerts from a CLI, JSON API, or browser dashboard.
-- Safely imports UTF-8 `.log` and `.txt` files and records rejected-line reasons.
-- Generates deterministic local summaries or optional evidence-bound AI
-  summaries.
-- Retrieves cited excerpts from bundled MITRE ATT&CK, CISA, and NIST material
-  and produces local or optional AI-assisted alert enrichment.
-- Runs in local development or as non-root production containers with durable
-  SQLite storage.
-
-The bundled knowledge files include their organization, source URL, external
-identifier, license information, and import date. Review those records before
-redistributing source content.
+- Accepted/failed OpenSSH password parsing, invalid-user structure, normalized
+  timestamps, raw evidence, safe migrations, and duplicate prevention.
+- SSH brute-force, password-spraying, successful-login-after-failures, and
+  invalid-user-enumeration rules with configurable windows.
+- Combined event and alert filters in the CLI, API, and browser.
+- UTF-8 `.log`/`.txt` upload validation, rejected-line reasons, import history,
+  optional post-import detection, and no retained uploaded file bytes.
+- Deterministic local summaries and optional evidence-constrained AI summaries.
+- SQLite FTS5 retrieval over bundled attributed MITRE ATT&CK, CISA, and NIST
+  material, with frozen citations and cautious related-technique mappings.
+- Local accounts with salted scrypt password hashing, temporary lockout,
+  opaque server-side sessions, HttpOnly/SameSite cookies, idle and absolute
+  expiry, revocation, and CSRF protection.
+- Viewer, Analyst, and Admin authorization through one centralized permission
+  map.
+- Admin user/session management and secret-free audit logging.
+- Non-root Gunicorn and Nginx containers with loopback publishing and a durable
+  named SQLite volume.
 
 ## Architecture
 
 ```text
-SSH log -> parser -> SQLite events -> rule-based detectors -> SQLite alerts
-                                                        |
-                    CLI / Flask API / React dashboard <-+
-                                                        |
-                         local summary or optional LLM
-                                                        |
-             local knowledge retrieval -> cited enrichment
+Browser -> HttpOnly session cookie -> Flask auth / RBAC / CSRF
+                                          |
+SSH bytes -> validation -> parser -> SQLite events -> deterministic rules
+                                                     -> SQLite alerts
+                                                          |
+              CLI / protected API / React dashboard <-----+
+                           |                    |
+                 local or optional AI       FTS5 retrieval
+                       summary              + cited enrichment
 ```
 
-Business logic stays outside the interfaces:
+Responsibilities remain separated:
 
-- `src/parser.py`, `src/log_importer.py`: parsing and safe ingestion
-- `src/detector.py`: alert rules
-- `src/database.py`: migrations and parameterized SQLite queries
-- `src/ai_summary.py`: local and optional AI summaries
+- `src/auth.py`: password, permission, session, CSRF, and identity policy
+- `src/database.py`: schema upgrades and parameterized SQLite queries
+- `src/parser.py`, `src/log_importer.py`: SSH parsing and safe ingestion
+- `src/detector.py`: deterministic alert rules
+- `src/ai_summary.py`: local and optional AI explanations
 - `src/retriever.py`, `src/enrichment.py`: local retrieval and enrichment
-- `src/cli.py`, `src/api.py`: argument/request validation and presentation
-- `frontend/`: React dashboard
+- `src/cli.py`, `src/api.py`: validation and presentation
+- `frontend/`: protected React application and centralized credentialed client
 
-See [docs/architecture.md](docs/architecture.md) for boundaries and data flow.
-
-## Technology stack
-
-- Python 3, Flask, Gunicorn, SQLite, and SQLite FTS5
-- React 19, TypeScript, Vite, and Nginx
-- Docker Compose with a durable named volume
-- Python `unittest`, Vitest, React Testing Library, and Playwright
-- Optional OpenAI-compatible HTTP integration configured only by environment
-
-## Repository layout
-
-```text
-.
-|-- src/                 Python parser, storage, detectors, AI/RAG, CLI, API
-|-- tests/               Backend unit and integration tests with fixtures
-|-- frontend/
-|   |-- src/             React application and component tests
-|   `-- e2e/             Chromium, Firefox, and WebKit journeys
-|-- knowledge/           Attributed local MITRE, CISA, and NIST records
-|-- data/                Sample input and default local SQLite location
-|-- docs/                Plan, architecture, testing, and validation report
-|-- Dockerfile           Non-root Gunicorn backend image
-`-- docker-compose.yml   Backend, Nginx frontend, and persistent volume
-```
+See [docs/architecture.md](docs/architecture.md) for trust boundaries and data
+flow.
 
 ## Quick start with Docker
 
@@ -85,49 +65,31 @@ Requirements: Docker Engine with Compose v2.
 ```bash
 docker compose up --build -d
 docker compose ps
+docker compose exec backend python src/cli.py users create \
+  --username admin --display-name "Administrator" --role admin
 ```
 
-Open `http://127.0.0.1:8080`. The API is also available at
+The Admin command securely prompts twice with `getpass`. There are no default
+credentials and normal plaintext password arguments are not accepted. Open
+`http://127.0.0.1:8080` and sign in. The public health endpoint is
 `http://127.0.0.1:5000/api/health`.
 
-SQLite data is stored in the named volume `ai-threat-log-analyzer-data`, so
-normal container replacement and `docker compose down` preserve investigations.
-`docker compose down -v` permanently removes that volume.
-
-To use different host ports or a separate volume:
-
-```bash
-BACKEND_PORT=15000 FRONTEND_PORT=18080 \
-DATA_VOLUME_NAME=threat-analyzer-demo docker compose up --build -d
-```
-
-On PowerShell, set the variables first:
-
-```powershell
-$env:BACKEND_PORT = "15000"
-$env:FRONTEND_PORT = "18080"
-$env:DATA_VOLUME_NAME = "threat-analyzer-demo"
-docker compose up --build -d
-```
-
-Copy `.env.docker.example` to `.env` to persist Docker configuration. The
-frontend and backend images run as unprivileged users; Gunicorn serves Flask and
-Nginx serves the production frontend.
+SQLite lives in `ai-threat-log-analyzer-data`. Container replacement and
+`docker compose down` preserve it; `docker compose down -v` permanently removes
+it. Copy `.env.docker.example` to `.env` for persistent configuration. `.env`
+is ignored by Git.
 
 ## Local development
 
-Requirements:
-
-- Python 3.11 or newer
-- Node.js 22 and npm
-
-Install and run the API:
+Requirements: Python 3.11+ and Node.js 22+.
 
 ```bash
 python -m venv .venv
 # Linux/macOS: source .venv/bin/activate
 # PowerShell: .venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
+python src/cli.py users create --username admin \
+  --display-name "Administrator" --role admin
 python src/api.py
 ```
 
@@ -139,251 +101,225 @@ npm ci
 npm run dev
 ```
 
-Open `http://localhost:5173`. For a different frontend origin, set
-`FRONTEND_ORIGIN` to that exact origin before starting Flask.
+Open `http://localhost:5173`. Set `FRONTEND_ORIGIN` to that exact origin when
+the browser calls Flask directly. Wildcard credentialed CORS is rejected.
 
-To seed data without uploading a file:
+## Roles
 
-```bash
-python src/main.py
-python src/cli.py detect
-```
+| Capability | Viewer | Analyst | Admin |
+|---|:---:|:---:|:---:|
+| Dashboard, events, alerts, imports, stored explanations, knowledge search | Yes | Yes | Yes |
+| Own password and sessions | Yes | Yes | Yes |
+| Upload, detect, create summaries/enrichments, ingest bundled knowledge | No | Yes | Yes |
+| Manage users/all sessions and view audit records | No | No | Yes |
 
-## Dashboard
+The API returns `401` for missing or invalid authentication and `403` when an
+authenticated role lacks permission. UI hiding is a convenience; Flask remains
+authoritative. The final active Admin cannot be demoted or deactivated.
 
-The responsive UI provides:
+## Dashboard pages
 
-- **Dashboard:** event and alert totals, severity distribution, active source
-  IPs, login outcomes, and newest alerts.
-- **Events:** combined IP, username, event-type, time, and result-limit filters.
-- **Alerts:** severity, type, source-IP, time, and result-limit filters; alert
-  details include evidence, summaries, techniques, citations, and response steps.
-- **Import Logs:** drag-and-drop or file selection, optional detection runs,
-  explicit syslog year, progress feedback, duplicate counts, rejected-line
-  details, and durable import history.
+- `/`: security totals, outcomes, severity/type distributions, active sources,
+  and recent alerts
+- `/events`: IP, username, type, time, and limit filters
+- `/alerts`: filters, detector evidence, summaries, enrichment, techniques, and
+  citations
+- `/imports`: authorized upload plus visible import history
+- `/account`: password change and own-session revocation
+- `/admin/users`: Admin account, role, activation, password, and session tools
+- `/admin/audit`: filtered authentication and mutation history
 
-Routes can be bookmarked or refreshed directly: `/`, `/events`, `/alerts`, and
-`/imports`.
+Protected direct links are restored after login. Viewer mutation controls and
+Admin navigation are not rendered for unauthorized roles.
 
 ## Detection rules
 
-| Rule | Suspicious evidence | Default window |
+| Rule | Default evidence | Window |
 |---|---|---:|
-| SSH brute force | Three failed passwords from one source IP | 5 minutes |
-| Password spraying | Failed passwords against three distinct usernames from one source IP | 10 minutes |
-| Successful login after failures | An accepted password follows three failures from the same source IP | 15 minutes |
-| Invalid-user enumeration | Three distinct structured invalid usernames from one source IP | 10 minutes |
+| SSH brute force | 3 failures from one source | 5 minutes |
+| Password spraying | failures against 3 distinct users from one source | 10 minutes |
+| Successful login after failures | accepted password after 3 same-source failures | 15 minutes |
+| Invalid-user enumeration | 3 distinct structured invalid users from one source | 10 minutes |
 
-Thresholds and windows are function parameters covered by detector tests. A
-match is an investigation lead, not proof of malicious activity or compromise.
+A match is an investigation lead, not proof of compromise.
 
 ## CLI
 
-All commands use `DATABASE_PATH` when set and otherwise use
-`data/threat_log.db`.
+Commands use `DATABASE_PATH` or `data/threat_log.db`.
 
 ```bash
 # Investigation
-python src/cli.py events
-python src/cli.py events --ip 192.0.2.10
-python src/cli.py events --user alice
-python src/cli.py events --type failed_password
-python src/cli.py alerts
-python src/cli.py alerts --severity high
-python src/cli.py alerts --type ssh_brute_force
-python src/cli.py alerts --id 1
+python src/cli.py events [--ip IP] [--user USER] [--type TYPE]
+python src/cli.py alerts [--severity SEVERITY] [--type TYPE] [--id ID]
 python src/cli.py detect
-
-# Import and history
 python src/cli.py import-log data/sample_auth.log --year 2026
-python src/cli.py import-log data/sample_auth.log --no-detect
 python src/cli.py imports --limit 20
 python src/cli.py import-details --import-id 1
 
-# Summaries
+# Explanation and knowledge
 python src/cli.py summarize --alert-id 1 --local
 python src/cli.py summarize --alert-id 1
 python src/cli.py summarize --all
-
-# Local knowledge and enrichment
 python src/cli.py knowledge ingest
 python src/cli.py knowledge search --query "password spraying" --limit 5
 python src/cli.py enrich --alert-id 1 --local
 python src/cli.py enrich --alert-id 1 --ai
+
+# Users: password input is interactive
+python src/cli.py users create --username admin --display-name "Administrator" --role admin
+python src/cli.py users list [--role viewer] [--active true]
+python src/cli.py users set-role --username user1 --role analyst
+python src/cli.py users activate --username user1
+python src/cli.py users deactivate --username user1
+python src/cli.py users reset-password --username user1
+
+# Sessions
+python src/cli.py sessions list --username user1
+python src/cli.py sessions revoke --session-id 5
 ```
 
-Use `python src/cli.py --help` or a subcommand's `--help` for the complete
-argument reference.
+Run `python src/cli.py --help` or a subcommand’s `--help` for exact arguments.
 
 ## REST API
 
-Responses use one envelope:
+JSON uses `{"success": true, "data": ...}` or
+`{"success": false, "error": "..."}`. Tracebacks and sensitive configuration
+are never returned.
 
-```json
-{"success": true, "data": {}}
-```
+Public:
 
-Errors do not expose tracebacks or configuration:
+- `GET /api/health`
+- `GET /api/auth/csrf`
+- `POST /api/auth/login`
 
-```json
-{"success": false, "error": "Alert not found"}
-```
+Authenticated identity:
 
-| Method | Endpoint | Purpose |
-|---|---|---|
-| GET | `/api/health` | Service status |
-| GET | `/api/events` | Filter events by `ip`, `username`, `event_type`, `start_time`, `end_time`, `limit` |
-| GET | `/api/events/<id>` | One event |
-| GET | `/api/alerts` | Filter alerts by `severity`, `alert_type`, `source_ip`, `start_time`, `end_time`, `limit` |
-| GET | `/api/alerts/<id>` | One alert with stored summary/enrichment |
-| POST | `/api/detections/run` | Run all rules and insert only new alerts |
-| POST | `/api/alerts/<id>/summarize` | Create a local summary by default; JSON `{"use_ai": true}` opts into AI |
-| GET | `/api/knowledge/search?q=...&top_k=5` | Search local indexed evidence |
-| POST | `/api/knowledge/ingest` | Ingest bundled knowledge |
-| GET | `/api/alerts/<id>/enrichment` | Retrieve stored enrichment |
-| POST | `/api/alerts/<id>/enrich` | Create local enrichment; JSON `{"use_ai": true}` opts into AI |
-| POST | `/api/imports` | Upload one multipart `file` with optional `run_detections` and `default_year` |
-| GET | `/api/imports` | List import history by optional `status` and `limit` |
-| GET | `/api/imports/<id>` | Import details |
-| GET | `/api/imports/<id>/errors` | Rejected-line evidence |
-| GET | `/api/stats` | Dashboard aggregates |
+- `POST /api/auth/logout`
+- `GET /api/auth/me`
+- `POST /api/auth/change-password`
+- `GET /api/auth/sessions`
+- `DELETE /api/auth/sessions/<id>`
 
-Examples:
+Viewer reads:
 
-```bash
-curl "http://127.0.0.1:5000/api/events?ip=192.0.2.10&limit=25"
-curl "http://127.0.0.1:5000/api/alerts?severity=high"
-curl -X POST "http://127.0.0.1:5000/api/detections/run"
-curl -X POST "http://127.0.0.1:5000/api/alerts/1/summarize" \
-  -H "Content-Type: application/json" -d '{}'
-curl -X POST "http://127.0.0.1:5000/api/imports" \
-  -F "file=@data/sample_auth.log" -F "default_year=2026"
-```
+- `GET /api/stats`
+- `GET /api/events` and `/api/events/<id>`
+- `GET /api/alerts` and `/api/alerts/<id>`
+- `GET /api/imports`, `/api/imports/<id>`, `/api/imports/<id>/errors`
+- `GET /api/knowledge/search`
+- `GET /api/alerts/<id>/enrichment`
+
+Analyst mutations:
+
+- `POST /api/imports`
+- `POST /api/detections/run`
+- `POST /api/alerts/<id>/summarize`
+- `POST /api/alerts/<id>/enrich`
+- `POST /api/knowledge/ingest`
+
+Admin:
+
+- `GET/POST /api/users`
+- `GET/PATCH /api/users/<id>`
+- `POST /api/users/<id>/reset-password`
+- `POST /api/users/<id>/activate`
+- `POST /api/users/<id>/deactivate`
+- `GET/DELETE /api/users/<id>/sessions`
+- `GET /api/audit-events` and `/api/audit-events/<id>`
+
+Event filters are `ip`, `username`, `event_type`, `start_time`, `end_time`, and
+`limit`. Alert filters are `severity`, `alert_type`, `source_ip`, `start_time`,
+`end_time`, and `limit`. Audit filters are `actor`, `action`, `outcome`, and
+`limit`.
+
+All non-public routes require the HttpOnly cookie. Every state-changing request
+also requires the session-bound `X-CSRF-Token`. The React service keeps CSRF
+only in memory and automatically sends credentials; no auth material is placed
+in URLs, localStorage, or sessionStorage.
 
 ## Configuration
 
-The application reads configuration from the environment; it does not load
-`.env` files itself. `.env` is Git-ignored. Never commit API keys.
+The app reads environment variables; it does not load `.env` itself.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DATABASE_PATH` | `data/threat_log.db` | SQLite path; `/app/data/threat_log.db` in Docker |
-| `FLASK_HOST` | `127.0.0.1` | Local Flask bind host |
-| `FLASK_PORT` | `5000` | Local Flask bind port |
-| `FLASK_DEBUG` | `false` | Debug mode; disabled by default |
-| `FRONTEND_ORIGIN` | `http://localhost:5173` | Exact permitted development CORS origin |
-| `MAX_UPLOAD_SIZE_MB` | `10` | Upload limit from 1–63 MiB |
-| `AI_PROVIDER` | unset | Optional provider; currently `openai` |
-| `AI_MODEL` | unset | Provider model identifier |
-| `AI_API_KEY` | unset | Provider secret |
-| `BACKEND_PORT` | `5000` | Docker host API port |
-| `FRONTEND_PORT` | `8080` | Docker host dashboard port |
-| `DATA_VOLUME_NAME` | `ai-threat-log-analyzer-data` | Docker named volume |
+| `DATABASE_PATH` | `data/threat_log.db` | SQLite path |
+| `FLASK_HOST` / `FLASK_PORT` | `127.0.0.1` / `5000` | development server |
+| `FLASK_DEBUG` | `false` | never enabled by default |
+| `FRONTEND_ORIGIN` | unset | one exact direct-development CORS origin |
+| `MAX_UPLOAD_SIZE_MB` | `10` | upload bound, 1–63 MiB |
+| `MIN_PASSWORD_LENGTH` / `MAX_PASSWORD_LENGTH` | `12` / `256` | password bounds |
+| `LOGIN_MAX_ATTEMPTS` | `5` | failures before lockout |
+| `ACCOUNT_LOCKOUT_MINUTES` | `15` | lockout duration |
+| `SESSION_IDLE_MINUTES` | `30` | sliding idle lifetime |
+| `SESSION_ABSOLUTE_HOURS` | `12` | non-extendable lifetime |
+| `SESSION_COOKIE_NAME` | `threat_analyzer_session` | opaque cookie name |
+| `COOKIE_SECURE` | `false` | set `true` behind HTTPS |
+| `COOKIE_SAMESITE` | `Lax` | `Lax`, `Strict`, or `None`; None requires Secure |
+| `AI_PROVIDER` / `AI_MODEL` / `AI_API_KEY` | unset | optional AI explanation |
+| `BACKEND_PORT` / `FRONTEND_PORT` | `5000` / `8080` | Docker loopback ports |
+| `DATA_VOLUME_NAME` | `ai-threat-log-analyzer-data` | durable Docker volume |
 
-AI calls require all three AI variables. Missing configuration returns a clear
-error and does not affect parsing, detection, local summaries, retrieval, or
-local enrichment.
+Invalid bounds, booleans, cookie names, SameSite values, wildcard CORS, and
+SameSite=None without Secure fail at startup.
 
-## AI and evidence safety
+## Security and evidence boundaries
 
-- Detectors—not an LLM—create alerts and assign severity.
-- Prompts contain only the selected alert and, for enrichment, retrieved local
-  excerpts.
-- Prompts prohibit invented users, IPs, events, outcomes, and attack claims.
-- Uncertainty, observed facts, and possible explanations are kept distinct.
-- AI cannot modify events, alerts, thresholds, severity, or source knowledge.
-- Local summaries and enrichment are deterministic and require no network.
+- Passwords use Werkzeug’s maintained salted scrypt implementation.
+- Cryptographically random session and CSRF values are generated with
+  `secrets`; SQLite stores only SHA-256 token hashes.
+- Sessions have idle/absolute expiry and are revoked on logout, password
+  change/reset, deactivation, or explicit action.
+- Login failures are generic and temporary lockout does not reveal account
+  existence.
+- Audit metadata is bounded and strips secret-like password, hash, token, CSRF,
+  cookie, authorization, and API-key keys.
+- Parameterized SQL, strict allowlists, safe filenames, upload bounds, exact
+  CORS, non-root containers, and generic errors reduce common attack paths.
+- AI receives only stored alert/retrieved evidence, cannot create alerts or
+  modify severity/thresholds, and is mocked in tests.
+- AI output may be wrong and requires analyst validation. ATT&CK mappings show
+  related behavior, not proof that a technique occurred.
 
-AI output can still be incomplete or incorrect. Treat it as analyst support,
-verify every claim against the raw event evidence, and never use it as an
-automatic remediation decision.
+Version 1.0 is designed as a portfolio and local/trusted-network platform.
+Authentication does not replace TLS: enable `COOKIE_SECURE` and terminate TLS
+before non-loopback use. SQLite and one Gunicorn worker do not provide
+multi-instance production scalability. There is no automated blocking,
+remediation, live collection, OAuth, public registration, or password recovery.
 
-## Local RAG and source attribution
+## Knowledge attribution
 
-`python src/cli.py knowledge ingest` chunks the bundled JSON sources into
-SQLite FTS5. Retrieval combines alert fields and cautious rule-to-technique
-mappings, ranks lexical matches, and freezes the selected excerpts, scores, and
-metadata with each enrichment. Deterministic local enrichment separates
-observed facts, possible explanations, investigation steps, and response steps.
-The optional AI path receives only the alert and retrieved excerpts.
-
-Bundled material is attributed to:
-
-- MITRE ATT&CK for Brute Force, Password Spraying, Valid Accounts, and Account
-  Discovery context
-- CISA for incident-response playbook guidance
-- NIST SP 800-61r3 for incident-response guidance
-
-ATT&CK relationships are contextual mappings, not confirmation that a technique
-occurred. Source URLs and license metadata are stored with each document.
+Bundled JSON records attribute MITRE ATT&CK (Brute Force, Password Spraying,
+Valid Accounts, Account Discovery), CISA incident-response playbooks, and NIST
+SP 800-61r3. Each includes organization, source URL, identifier, license
+information, and import date. Review the source metadata before redistribution.
 
 ## Testing
 
 ```bash
-# Backend
 python -m unittest discover -s tests -v
-python -m compileall -q src tests
+python -m compileall src tests
+python -m pip check
 
-# Frontend unit tests and production build
 cd frontend
-npm ci
 npm test -- --run
 npm run build
+npm audit
 
-# Real-browser release tests
-npx playwright install chromium firefox webkit
+# Against an isolated running stack and runtime-only Admin
+E2E_BASE_URL=http://127.0.0.1:8080 \
+E2E_ADMIN_USERNAME=admin E2E_ADMIN_PASSWORD='runtime-value' \
 npm run test:e2e
-
-# Container validation
-cd ..
-docker compose config
-docker compose up --build -d
-docker compose ps
 ```
 
-Tests use temporary SQLite databases and mock all external AI calls. See
-[docs/testing.md](docs/testing.md) for the coverage matrix and
-[docs/final_validation_report.md](docs/final_validation_report.md) for the
-Milestone 13 release audit.
-
-Latest verified release results (2026-07-29):
-
-- 116 backend tests passed.
-- 21 React component tests passed.
-- Playwright passed 13 tests on real Chromium, Firefox, and WebKit browsers; two
-  duplicate clean-install checks were intentionally skipped.
-- Python compilation, the TypeScript production build, Docker builds and health
-  checks, persistence recreation, `pip check`, and `npm audit` passed.
-
-## Security posture and limitations
-
-Implemented controls include parameterized SQL, strict API/query/body
-validation, upload size/type/encoding checks, basename-only filenames,
-deduplication, same-origin Docker networking, configurable exact-origin CORS,
-generic server errors, non-root containers, disabled production debug mode, and
-no retained uploaded file bytes.
-
-Current limitations:
-
-- Only common Linux OpenSSH password authentication lines are supported.
-- Syslog input has no year; the operator must supply the correct year.
-- SQLite and one Gunicorn worker target a small single-host investigation tool,
-  not high-volume distributed ingestion.
-- There is no authentication or authorization; bind only to trusted interfaces.
-- There is no TLS termination, automated blocking, remediation, or live log
-  streaming.
-- Local retrieval is lexical, over a small curated knowledge set; it is not a
-  general threat-intelligence service.
-- ATT&CK mappings are cautious related-technique context, not proof that a
-  technique occurred.
-
-Optional future improvements include additional explicitly tested log parsers,
-authentication and roles, PostgreSQL, semantic embedding retrieval, a
-TLS-enabled cloud deployment, and a larger governed knowledge corpus. None is
-required for the current local release.
+External AI calls are mocked and backend tests use temporary databases.
+Version 1.0 verification on 2026-07-29 recorded 136 backend tests, 33 frontend
+tests, and 34 Playwright journeys across Chromium, Firefox, and WebKit, with two
+duplicate clean-install checks intentionally skipped. See
+[docs/testing.md](docs/testing.md) and
+[docs/final_validation_report.md](docs/final_validation_report.md).
 
 ## License
 
-This project is available under the [MIT License](LICENSE). Third-party
-knowledge content remains subject to the attribution and license metadata stored
-with each source.
+Project code is available under the [MIT License](LICENSE). Third-party
+knowledge remains subject to attribution and license metadata in each source.

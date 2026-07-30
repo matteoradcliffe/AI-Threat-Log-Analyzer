@@ -1,18 +1,52 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "../App";
 import {
   alertFixture,
+  auditFixture,
+  currentUserFixture,
   enrichmentFixture,
   eventFixture,
   importFixture,
   statsFixture,
   summaryFixture,
+  sessionFixture,
 } from "./fixtures";
 
 const apiMocks = vi.hoisted(() => ({
+  ApiRequestError: class ApiRequestError extends Error {
+    status?: number;
+
+    constructor(message: string, status?: number) {
+      super(message);
+      this.status = status;
+    }
+  },
+  setUnauthorizedHandler: vi.fn(),
+  clearAuthMemory: vi.fn(),
+  getCurrentUser: vi.fn(),
+  login: vi.fn(),
+  logout: vi.fn(),
+  changePassword: vi.fn(),
+  getSessions: vi.fn(),
+  revokeSession: vi.fn(),
+  getUsers: vi.fn(),
+  createUser: vi.fn(),
+  updateUser: vi.fn(),
+  setUserActive: vi.fn(),
+  resetUserPassword: vi.fn(),
+  getUserSessions: vi.fn(),
+  revokeUserSessions: vi.fn(),
+  getAuditEvents: vi.fn(),
   getHealth: vi.fn(),
   getStats: vi.fn(),
   getEvents: vi.fn(),
@@ -31,10 +65,32 @@ const apiMocks = vi.hoisted(() => ({
 
 vi.mock("../services/api", () => apiMocks);
 
+async function renderAuthenticatedApp() {
+  render(<App />);
+  await screen.findByRole("button", { name: "Events" });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   window.history.replaceState({}, "", "/");
   apiMocks.getHealth.mockResolvedValue({ status: "ok" });
+  apiMocks.getCurrentUser.mockResolvedValue(currentUserFixture);
+  apiMocks.login.mockResolvedValue(currentUserFixture);
+  apiMocks.logout.mockResolvedValue(undefined);
+  apiMocks.changePassword.mockResolvedValue(undefined);
+  apiMocks.getSessions.mockResolvedValue([sessionFixture]);
+  apiMocks.revokeSession.mockResolvedValue({ revoked: true });
+  apiMocks.getUsers.mockResolvedValue([currentUserFixture]);
+  apiMocks.createUser.mockResolvedValue(currentUserFixture);
+  apiMocks.updateUser.mockResolvedValue(currentUserFixture);
+  apiMocks.setUserActive.mockResolvedValue(currentUserFixture);
+  apiMocks.resetUserPassword.mockResolvedValue({
+    password_reset: true,
+    sessions_revoked: 1,
+  });
+  apiMocks.getUserSessions.mockResolvedValue([sessionFixture]);
+  apiMocks.revokeUserSessions.mockResolvedValue({ sessions_revoked: 1 });
+  apiMocks.getAuditEvents.mockResolvedValue([auditFixture]);
   apiMocks.getStats.mockResolvedValue(statsFixture);
   apiMocks.getAlerts.mockResolvedValue([alertFixture]);
   apiMocks.getAlert.mockResolvedValue(alertFixture);
@@ -55,7 +111,7 @@ describe("dashboard", () => {
   it("restores direct routes and keeps browser history in sync", async () => {
     window.history.replaceState({}, "", "/events");
     const user = userEvent.setup();
-    render(<App />);
+    await renderAuthenticatedApp();
 
     expect(await screen.findByRole("heading", { name: "Events" }))
       .toBeInTheDocument();
@@ -74,7 +130,7 @@ describe("dashboard", () => {
   });
 
   it("renders dashboard statistics", async () => {
-    render(<App />);
+    await renderAuthenticatedApp();
 
     expect(await screen.findByText("42")).toBeInTheDocument();
     expect(screen.getByText("7")).toBeInTheDocument();
@@ -89,7 +145,7 @@ describe("dashboard", () => {
       new Error("API unavailable. Start the Flask service and try again."),
     );
 
-    render(<App />);
+    await renderAuthenticatedApp();
 
     expect(await screen.findByText("API unavailable")).toBeInTheDocument();
     expect(
@@ -99,7 +155,7 @@ describe("dashboard", () => {
 
   it("shows loading and empty states", async () => {
     apiMocks.getStats.mockReturnValue(new Promise(() => undefined));
-    render(<App />);
+    await renderAuthenticatedApp();
     expect(screen.getByRole("status")).toHaveTextContent("Loading investigation data");
 
     const user = userEvent.setup();
@@ -112,7 +168,7 @@ describe("dashboard", () => {
 describe("alert investigations", () => {
   it("renders and filters the alert table", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    await renderAuthenticatedApp();
     await user.click(screen.getByRole("button", { name: "Alerts" }));
 
     expect(await screen.findByText("SSH Brute Force")).toBeInTheDocument();
@@ -130,7 +186,7 @@ describe("alert investigations", () => {
 
   it("opens an accessible alert details dialog", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    await renderAuthenticatedApp();
     await user.click(screen.getByRole("button", { name: "Alerts" }));
     await screen.findByText("SSH Brute Force");
 
@@ -146,7 +202,7 @@ describe("alert investigations", () => {
 
   it("opens from the keyboard, traps focus, and restores the alert row", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    await renderAuthenticatedApp();
     await user.click(screen.getByRole("button", { name: "Alerts" }));
     const row = await screen.findByRole("row", { name: "Open alert 1" });
     row.focus();
@@ -167,7 +223,7 @@ describe("alert investigations", () => {
       ...alertFixture,
       summary: summaryFixture,
     });
-    render(<App />);
+    await renderAuthenticatedApp();
     await user.click(screen.getByRole("button", { name: "Alerts" }));
     await screen.findByText("SSH Brute Force");
     await user.click(screen.getByRole("row", { name: "Open alert 1" }));
@@ -182,7 +238,7 @@ describe("alert investigations", () => {
     apiMocks.generateSummary.mockRejectedValue(
       new Error("AI configuration is missing. Set AI_PROVIDER, AI_MODEL, and AI_API_KEY."),
     );
-    render(<App />);
+    await renderAuthenticatedApp();
     await user.click(screen.getByRole("button", { name: "Alerts" }));
     await screen.findByText("SSH Brute Force");
     await user.click(screen.getByRole("row", { name: "Open alert 1" }));
@@ -201,7 +257,7 @@ describe("alert investigations", () => {
       ...alertFixture,
       enrichment: enrichmentFixture,
     });
-    render(<App />);
+    await renderAuthenticatedApp();
     await user.click(screen.getByRole("button", { name: "Alerts" }));
     await screen.findByText("SSH Brute Force");
     await user.click(screen.getByRole("row", { name: "Open alert 1" }));
@@ -236,7 +292,7 @@ describe("alert investigations", () => {
     apiMocks.getAlerts.mockResolvedValue([
       { ...alertFixture, enrichment: unsafeEnrichment },
     ]);
-    render(<App />);
+    await renderAuthenticatedApp();
     await user.click(screen.getByRole("button", { name: "Alerts" }));
     await user.click(await screen.findByRole("row", { name: "Open alert 1" }));
 
@@ -250,7 +306,7 @@ describe("alert investigations", () => {
   it("shows the enrichment loading state", async () => {
     const user = userEvent.setup();
     apiMocks.generateEnrichment.mockReturnValue(new Promise(() => undefined));
-    render(<App />);
+    await renderAuthenticatedApp();
     await user.click(screen.getByRole("button", { name: "Alerts" }));
     await screen.findByText("SSH Brute Force");
     await user.click(screen.getByRole("row", { name: "Open alert 1" }));
@@ -267,7 +323,7 @@ describe("alert investigations", () => {
     apiMocks.generateEnrichment.mockRejectedValue(
       new Error("Missing AI configuration: AI_PROVIDER, AI_MODEL, AI_API_KEY.")
     );
-    render(<App />);
+    await renderAuthenticatedApp();
     await user.click(screen.getByRole("button", { name: "Alerts" }));
     await screen.findByText("SSH Brute Force");
     await user.click(screen.getByRole("row", { name: "Open alert 1" }));
@@ -285,7 +341,7 @@ describe("alert investigations", () => {
 describe("log imports", () => {
   it("selects and uploads a log, then shows results and history", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    await renderAuthenticatedApp();
     await user.click(screen.getByRole("button", { name: "Import Logs" }));
     expect(await screen.findByText("Import history")).toBeInTheDocument();
     expect(screen.getByText("mixed_auth.log")).toBeInTheDocument();
@@ -309,7 +365,7 @@ describe("log imports", () => {
 
   it("honors detection opt-out and formats larger selected files", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    await renderAuthenticatedApp();
     await user.click(screen.getByRole("button", { name: "Import Logs" }));
     const file = new File([new Uint8Array(2 * 1024 * 1024)], "large-valid.log", {
       type: "text/plain",
@@ -336,7 +392,7 @@ describe("log imports", () => {
         resolveUpload = resolve;
       }),
     );
-    render(<App />);
+    await renderAuthenticatedApp();
     await user.click(screen.getByRole("button", { name: "Import Logs" }));
     const dropZone = screen
       .getByText("Drop an SSH authentication log here")
@@ -355,7 +411,7 @@ describe("log imports", () => {
 
   it("validates extensions and size before uploading", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    await renderAuthenticatedApp();
     await user.click(screen.getByRole("button", { name: "Import Logs" }));
     const input = screen.getByLabelText("Authentication log file");
     fireEvent.change(input, {
@@ -376,7 +432,7 @@ describe("log imports", () => {
 
   it("shows rejected lines as text and handles API failures", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    await renderAuthenticatedApp();
     await user.click(screen.getByRole("button", { name: "Import Logs" }));
     await user.click(screen.getByRole("row", { name: "Open import 21" }));
     expect(await screen.findByText(/Line 2:/)).toBeInTheDocument();
@@ -396,7 +452,7 @@ describe("log imports", () => {
 describe("event investigations and detection controls", () => {
   it("renders and filters the event table", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    await renderAuthenticatedApp();
     await user.click(screen.getByRole("button", { name: "Events" }));
 
     expect(await screen.findByText("alice")).toBeInTheDocument();
@@ -421,7 +477,7 @@ describe("event investigations and detection controls", () => {
 
   it("rejects invalid event limits without making a request", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    await renderAuthenticatedApp();
     await user.click(screen.getByRole("button", { name: "Events" }));
     await screen.findByText("alice");
     apiMocks.getEvents.mockClear();
@@ -437,7 +493,7 @@ describe("event investigations and detection controls", () => {
 
   it("runs detections, reports counts, and refreshes dashboard data", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    await renderAuthenticatedApp();
     await screen.findByText("42");
     await user.click(screen.getByRole("button", { name: "Run detections" }));
 
@@ -448,5 +504,222 @@ describe("event investigations and detection controls", () => {
     ).toBeInTheDocument();
     expect(apiMocks.runDetections).toHaveBeenCalledOnce();
     await waitFor(() => expect(apiMocks.getStats).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe("authentication and role-based interface", () => {
+  it("signs in and restores a protected direct route", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, "", "/alerts");
+    apiMocks.getCurrentUser.mockRejectedValue(
+      new apiMocks.ApiRequestError("Authentication required", 401)
+    );
+    render(<App />);
+
+    expect(await screen.findByRole("heading", { name: "Sign in" }))
+      .toBeInTheDocument();
+    await user.type(screen.getByLabelText("Username"), "analyst");
+    await user.type(screen.getByLabelText("Password"), "runtime-only-passphrase");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(apiMocks.login).toHaveBeenCalledWith(
+      "analyst",
+      "runtime-only-passphrase"
+    );
+    expect(await screen.findByRole("heading", { name: "Alerts" }))
+      .toBeInTheDocument();
+    expect(window.location.pathname).toBe("/alerts");
+    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+  });
+
+  it("shows a generic login failure and clears the password field", async () => {
+    const user = userEvent.setup();
+    apiMocks.getCurrentUser.mockRejectedValue(
+      new apiMocks.ApiRequestError("Authentication required", 401)
+    );
+    apiMocks.login.mockRejectedValue(
+      new apiMocks.ApiRequestError("Invalid username or password.", 401)
+    );
+    render(<App />);
+    await user.type(await screen.findByLabelText("Username"), "unknown");
+    await user.type(screen.getByLabelText("Password"), "not-the-password");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Invalid username or password."
+    );
+    expect(screen.getByLabelText("Password")).toHaveValue("");
+  });
+
+  it("logs out and returns to the protected login page", async () => {
+    const user = userEvent.setup();
+    await renderAuthenticatedApp();
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+
+    expect(apiMocks.logout).toHaveBeenCalledOnce();
+    expect(await screen.findByRole("heading", { name: "Sign in" }))
+      .toBeInTheDocument();
+    expect(screen.getByText("You signed out.")).toBeInTheDocument();
+  });
+
+  it("handles global session expiration once without a retry loop", async () => {
+    await renderAuthenticatedApp();
+    const registration = apiMocks.setUnauthorizedHandler.mock.calls.find(
+      ([candidate]) => typeof candidate === "function"
+    );
+    expect(registration).toBeDefined();
+    await act(async () => registration?.[0]());
+
+    expect(await screen.findByRole("heading", { name: "Sign in" }))
+      .toBeInTheDocument();
+    expect(screen.getByText("Your session expired. Sign in again."))
+      .toBeInTheDocument();
+    expect(apiMocks.getCurrentUser).toHaveBeenCalledOnce();
+  });
+
+  it("keeps Viewer access read-only and rejects direct Admin navigation", async () => {
+    const viewer = {
+      ...currentUserFixture,
+      id: 2,
+      username: "viewer",
+      display_name: "Read Only",
+      role: "viewer" as const,
+      permissions: [
+        "view_dashboard",
+        "view_events",
+        "view_alerts",
+        "view_imports",
+        "manage_own_account"
+      ]
+    };
+    window.history.replaceState({}, "", "/admin/users");
+    apiMocks.getCurrentUser.mockResolvedValue(viewer);
+    render(<App />);
+
+    expect(await screen.findByRole("heading", { name: "Access denied" }))
+      .toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Users" }))
+      .not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Run detections" }))
+      .not.toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Alerts" }));
+    await user.click(await screen.findByRole("row", { name: "Open alert 1" }));
+    expect(screen.queryByRole("button", { name: "Generate local summary" }))
+      .not.toBeInTheDocument();
+  });
+
+  it("shows Analyst mutations without Admin navigation", async () => {
+    const analyst = {
+      ...currentUserFixture,
+      id: 3,
+      username: "analyst",
+      display_name: "Security Analyst",
+      role: "analyst" as const,
+      permissions: currentUserFixture.permissions.filter(
+        (permission) =>
+          !["manage_users", "manage_all_sessions", "view_audit_logs"].includes(
+            permission
+          )
+      )
+    };
+    apiMocks.getCurrentUser.mockResolvedValue(analyst);
+    await renderAuthenticatedApp();
+
+    expect(screen.getByRole("button", { name: "Run detections" }))
+      .toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Users" }))
+      .not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Audit Log" }))
+      .not.toBeInTheDocument();
+  });
+
+  it("changes a password and displays active sessions", async () => {
+    const user = userEvent.setup();
+    await renderAuthenticatedApp();
+    await user.click(
+      screen.getByRole("button", { name: "Open account for Administrator" })
+    );
+    expect(await screen.findByText("Current session")).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Current password"), "old-runtime");
+    await user.type(screen.getByLabelText("New password"), "new-runtime-passphrase");
+    await user.type(
+      screen.getByLabelText("Confirm new password"),
+      "new-runtime-passphrase"
+    );
+    await user.click(screen.getByRole("button", { name: "Change password" }));
+
+    expect(apiMocks.changePassword).toHaveBeenCalledWith(
+      "old-runtime",
+      "new-runtime-passphrase"
+    );
+    expect(await screen.findByText(/Password changed/)).toBeInTheDocument();
+  });
+
+  it("supports Admin user management with confirmation and password masking", async () => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    await renderAuthenticatedApp();
+    await user.click(screen.getByRole("button", { name: "Users" }));
+    await screen.findByRole("heading", { name: "Users" });
+
+    await user.type(screen.getByLabelText("Username"), "newviewer");
+    await user.type(screen.getByLabelText("Display name"), "<img src=x>");
+    const password = screen.getByLabelText("Initial password");
+    expect(password).toHaveAttribute("type", "password");
+    await user.type(password, "runtime-created-passphrase");
+    await user.click(screen.getByRole("button", { name: "Create user" }));
+    expect(apiMocks.createUser).toHaveBeenCalledWith(
+      expect.objectContaining({
+        username: "newviewer",
+        display_name: "<img src=x>",
+        password: "runtime-created-passphrase"
+      })
+    );
+    expect(password).toHaveValue("");
+
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Role for admin" }),
+      "analyst"
+    );
+    expect(confirm).toHaveBeenCalled();
+    expect(apiMocks.updateUser).toHaveBeenCalledWith(1, { role: "analyst" });
+    confirm.mockRestore();
+  });
+
+  it("renders audit metadata as inert text and supports filtering", async () => {
+    const user = userEvent.setup();
+    apiMocks.getAuditEvents.mockResolvedValue([
+      {
+        ...auditFixture,
+        metadata: { display_name: "<script>window.pwned=true</script>" }
+      }
+    ]);
+    await renderAuthenticatedApp();
+    await user.click(screen.getByRole("button", { name: "Audit Log" }));
+
+    expect(
+      await screen.findByText(
+        '{"display_name":"<script>window.pwned=true</script>"}'
+      )
+    ).toBeInTheDocument();
+    expect(document.querySelectorAll("script")).toHaveLength(0);
+    await user.type(screen.getByLabelText("Actor"), "admin");
+    await user.click(screen.getByRole("button", { name: "Apply filters" }));
+    expect(apiMocks.getAuditEvents).toHaveBeenLastCalledWith(
+      expect.objectContaining({ actor: "admin" })
+    );
+  });
+
+  it("does not write authentication material to browser storage", async () => {
+    const localSet = vi.spyOn(Storage.prototype, "setItem");
+    const sessionSet = vi.spyOn(window.sessionStorage, "setItem");
+    await renderAuthenticatedApp();
+
+    expect(localSet).not.toHaveBeenCalled();
+    expect(sessionSet).not.toHaveBeenCalled();
+    localSet.mockRestore();
+    sessionSet.mockRestore();
   });
 });

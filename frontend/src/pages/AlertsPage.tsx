@@ -1,4 +1,12 @@
-import { FormEvent, KeyboardEvent, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  FormEvent,
+  KeyboardEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from "react";
 
 import { AlertDetailsDialog } from "../components/AlertDetailsDialog";
 import { PageFeedback } from "../components/PageFeedback";
@@ -15,6 +23,7 @@ import { formatDate, formatLabel, normalizeDateTimeInput } from "../utils/format
 
 interface AlertsPageProps {
   refreshToken: number;
+  canGenerate: boolean;
   onNotify: (notification: NotificationMessage) => void;
 }
 
@@ -27,7 +36,11 @@ const EMPTY_FILTERS: AlertFilters = {
   limit: 100,
 };
 
-export function AlertsPage({ refreshToken, onNotify }: AlertsPageProps) {
+export function AlertsPage({
+  refreshToken,
+  canGenerate,
+  onNotify
+}: AlertsPageProps) {
   const [draftFilters, setDraftFilters] = useState<AlertFilters>(EMPTY_FILTERS);
   const [filters, setFilters] = useState<AlertFilters>(EMPTY_FILTERS);
   const [search, setSearch] = useState("");
@@ -36,16 +49,21 @@ export function AlertsPage({ refreshToken, onNotify }: AlertsPageProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [validationError, setValidationError] = useState("");
+  const requestSerial = useRef(0);
 
   const loadAlerts = useCallback(async () => {
+    const serial = ++requestSerial.current;
     setLoading(true);
     setError("");
     try {
-      setAlerts(await getAlerts(filters));
+      const result = await getAlerts(filters);
+      if (serial === requestSerial.current) setAlerts(result);
     } catch (requestError) {
-      setError(getErrorMessage(requestError));
+      if (serial === requestSerial.current) {
+        setError(getErrorMessage(requestError));
+      }
     } finally {
-      setLoading(false);
+      if (serial === requestSerial.current) setLoading(false);
     }
   }, [filters]);
 
@@ -312,6 +330,7 @@ export function AlertsPage({ refreshToken, onNotify }: AlertsPageProps) {
       {selectedAlert && (
         <AlertDetailsDialog
           alert={selectedAlert}
+          canGenerate={canGenerate}
           onClose={() => setSelectedAlert(null)}
           onGenerateSummary={handleSummary}
           onGenerateEnrichment={handleEnrichment}

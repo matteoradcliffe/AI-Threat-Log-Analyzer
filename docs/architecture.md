@@ -1,52 +1,108 @@
-# Architecture
+# Version 1.0 architecture
 
-## Trust and responsibility boundaries
-
-The analyzer is layered so an optional external model cannot influence
-detection:
+## Trust boundaries
 
 ```text
+Untrusted browser input
+  -> exact-origin CORS (development only)
+  -> pre-login CSRF
+  -> local account + scrypt verification + lockout
+  -> opaque HttpOnly cookie
+  -> server-side session hash / expiry / revocation
+  -> centralized route permission + session-bound CSRF
+  -> protected application services
+
 Untrusted log bytes
-  -> upload validation
-  -> SSH parser
-  -> SQLite events
+  -> upload bounds / extension / UTF-8 / safe basename / explicit year
+  -> OpenSSH parser
+  -> deduplicated SQLite events
   -> deterministic detectors
-  -> SQLite alerts
+  -> deduplicated SQLite alerts
   -> analyst interfaces
-       -> deterministic local explanation, or
-       -> explicit optional LLM explanation
-       -> local retrieval and cited enrichment
+       -> deterministic local explanation, or explicit optional LLM
+       -> local FTS5 retrieval and frozen citations
 ```
 
-`database.py` owns SQL and safe schema upgrades. `parser.py`, `detector.py`,
-`log_importer.py`, and `enrichment.py` own domain behavior. The CLI and API only
-validate input, call those services, and format output. React only consumes the
-API.
+Authentication gates access but does not sanitize detector evidence or give AI
+authority. Only rule code creates alerts and severity.
+
+## Authentication and authorization
+
+`src/auth.py` is the central policy module. Werkzeug’s maintained
+`generate_password_hash(..., method="scrypt")` produces salted password hashes.
+`secrets.token_urlsafe` creates session and CSRF values; only their SHA-256
+hashes are stored.
+
+The browser receives the session identifier only in an HttpOnly, SameSite
+cookie. The authenticated CSRF value is returned over JSON, kept only in React
+module memory, and sent as `X-CSRF-Token` for mutations. A short-lived HttpOnly
+pre-auth cookie binds login to its CSRF handshake. Startup asks `/auth/csrf`
+whether a session exists before requesting `/auth/me`, avoiding expected 401
+console noise.
+
+Sessions have sliding idle expiry and fixed absolute expiry. Logout, password
+change/reset, deactivation, and explicit revocation invalidate records. Only
+safe identity/session fields reach clients.
+
+`ROLE_PERMISSIONS` maps Viewer, Analyst, and Admin to named capabilities.
+Decorators attach one capability to every Flask route; `before_request`
+inventories the view, resolves the session, enforces the permission, and checks
+CSRF. A regression test fails if a non-public route lacks protection.
+
+## Layers
+
+- `database.py`: SQL, tables, migrations, constraints, and reusable queries
+- `auth.py`: identity validation, passwords, roles, sessions, CSRF, audit
+  metadata sanitization
+- `parser.py`, `log_importer.py`: evidence ingestion
+- `detector.py`: tested time-window rules
+- `ai_summary.py`: local and optional AI summaries
+- `knowledge_ingest.py`, `retriever.py`, `enrichment.py`, `mitre_mapping.py`:
+  attributed local retrieval and explanation
+- `api.py`: strict HTTP validation, authorization metadata, JSON envelopes,
+  cookie handling, orchestration, and auditing
+- `cli.py`: investigation plus interactive local user/session administration
+- `frontend/src/services/api.ts`: sole browser request layer, credentials,
+  in-memory CSRF, global 401, distinct 403
+- React pages/components: protected presentation and role-aware controls
 
 ## Stored records
 
-- `auth_events`: normalized event fields plus immutable raw log evidence
-- `alerts`: detector output and investigation guidance
-- `alert_summaries`: explanation, provider, and model linked to an alert
-- `knowledge_documents` / `knowledge_chunks`: attributed local source material
-- `alert_enrichments` / citations: frozen grounded analysis and evidence
-- `log_imports` / errors: durable import outcome and rejected-line details
+- `auth_events`, `alerts`
+- `alert_summaries`
+- `knowledge_documents`, `knowledge_chunks`
+- `alert_enrichments` and frozen citation records
+- `log_imports`, `log_import_errors`
+- `users`: normalized case-insensitive username, scrypt hash, role/status,
+  lockout/login/password timestamps
+- `auth_sessions`: user, token/CSRF hashes, creation/activity/expiry/revocation,
+  bounded IP and user-agent
+- `audit_events`: actor/action/target/outcome/IP, sanitized JSON metadata,
+  timestamp
 
-Foreign keys protect dependent records. Unique constraints make repeated
-imports, detector runs, summaries, and enrichment safe.
+Foreign keys preserve relationships. Unique constraints make event, alert,
+summary, enrichment, document, username, and session identities safe under
+retries. Safe `CREATE TABLE IF NOT EXISTS` migrations preserve prior data.
 
 ## Runtime topology
 
-In development, Vite runs separately from Flask and Flask-CORS permits one exact
-configured origin. In Docker, an unprivileged Nginx container serves static
-assets and proxies `/api/` to an unprivileged Gunicorn/Flask container. Only
-loopback host ports are published by default. SQLite lives in a named volume
-mounted at `/app/data`.
+Local development runs Vite and Flask separately; Flask-CORS permits only one
+explicit configured origin with credentials. Docker uses an unprivileged Nginx
+container for the React bundle and same-origin `/api/` proxy, plus an
+unprivileged single-worker threaded Gunicorn container. Only loopback host ports
+are published. SQLite is mounted in a named volume.
 
-## AI boundary
+Same-origin proxying means cookies and CSRF work without Docker CORS. Nginx
+forwards client/protocol headers, but the included stack does not terminate TLS.
 
-LLM configuration comes only from environment variables. AI code receives a
-copy of stored evidence and returns text; it has no tool or database mutation
-authority. The server stores only its own summary/enrichment record after
-validation. Local deterministic alternatives remain available without a key or
-network.
+## Audit and secret boundary
+
+Successful/failed login, lockout, logout, password/session/user administration,
+imports, detections, summaries, enrichments, and knowledge ingestion are
+audited. Metadata keys containing password, hash, token, CSRF, cookie,
+authorization, or API-key terms are removed; values are type/length bounded.
+Uploaded file contents and raw credentials are never audit metadata.
+
+AI keys come only from environment variables. AI code receives a copy of
+stored/retrieved evidence and cannot mutate detector inputs, alert identity,
+thresholds, or severity.

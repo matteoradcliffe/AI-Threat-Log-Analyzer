@@ -1,54 +1,58 @@
-# Project plan and implementation audit
+# Version 1.0 project plan and implementation audit
 
-This file is the canonical milestone ledger. Milestone 13 audited the planned
-scope against the repository on 2026-07-29. Every planned milestone is
-implemented; items outside the table are optional future work.
+Version 1.0 is complete after Milestone 14. This is the canonical scope ledger;
+completed functionality is not listed as future work.
 
-| Milestone | Original planned feature | Current implementation | Status | Relevant files |
-|---|---|---|---|---|
-| 1 | Parse Linux SSH authentication logs | Structured accepted/failed password events with raw evidence | Complete | `src/parser.py`, `tests/test_parser.py` |
-| 2 | Persist normalized events | SQLite schema, normalized timestamps, migrations, deduplication | Complete | `src/database.py`, `src/time_utils.py` |
-| 3 | Detect suspicious SSH activity | Deterministic rule engine with reusable detection functions | Complete | `src/detector.py` |
-| 4 | Persist alerts | Four alert types, severity/evidence fields, deduplication | Complete | `src/database.py`, `tests/test_detector.py` |
-| 5 | Harden time-windowed detection | Explicit years, invalid-user structure, configurable windows, regression coverage | Complete | `src/parser.py`, `src/detector.py` |
-| 6 | Add an investigation CLI | Event/alert filters, details, detection reruns, readable output | Complete | `src/cli.py`, `tests/test_cli.py` |
-| 7 | Add safe AI summaries | Evidence-bound optional LLM summaries, deterministic local fallback, separate storage | Complete | `src/ai_summary.py`, `tests/test_ai_summary.py` |
-| 8 | Add a Flask REST API | Validated JSON endpoints for events, alerts, summaries, detections, and stats | Complete | `src/api.py`, `tests/test_api.py` |
-| 9 | Build a React dashboard | Dashboard, filters, alert details, responsive navigation, API client | Complete | `frontend/src/` |
-| 10 | Add local knowledge/enrichment | Local ingestion/search, cited enrichment, cautious ATT&CK mappings, optional AI | Complete | `src/knowledge_ingest.py`, `src/enrichment.py`, `src/mitre_mapping.py` |
-| 11 | Harden local RAG | FTS5 retrieval, durable citations, evidence-only prompts, mocked network tests | Complete with limitation: lexical retrieval over a small local corpus | `src/retriever.py`, `tests/test_rag.py`, `knowledge/` |
-| 12 | Add secure upload and containers | Upload workflow/history/errors, Docker Compose, Nginx/Gunicorn, persistent volume | Complete with limitation: trusted local deployment without authentication/TLS | `src/log_importer.py`, `Dockerfile`, `frontend/Dockerfile`, `docker-compose.yml` |
-| 13 | Stabilize and prepare release | Full-stack audit, bug fixes, cross-browser tests, performance/security/persistence validation, release docs | Complete | `docs/final_validation_report.md`, `frontend/e2e/` |
+| Milestone | Delivered scope | Status |
+|---:|---|---|
+| 1 | Parse Linux OpenSSH accepted/failed password events | Complete |
+| 2 | Persist normalized, deduplicated SQLite events with migrations | Complete |
+| 3 | Add deterministic suspicious-SSH rules | Complete |
+| 4 | Persist deduplicated alerts and evidence | Complete |
+| 5 | Harden timestamp and sliding-window behavior | Complete |
+| 6 | Add investigation CLI filters and detection reruns | Complete |
+| 7 | Add evidence-bound AI summaries and local fallback | Complete |
+| 8 | Add validated Flask REST API | Complete |
+| 9 | Add responsive React investigation dashboard | Complete |
+| 10 | Add local knowledge ingestion, retrieval, citations, and enrichment | Complete |
+| 11 | Harden lexical local RAG and optional grounded AI enrichment | Complete |
+| 12 | Add safe upload/history plus non-root Docker production topology | Complete |
+| 13 | Stabilize, cross-browser test, and document the release candidate | Complete |
+| 14 | Add authentication, RBAC, secure sessions, CSRF, user management, and audit logging | Complete |
 
 ## Implemented end-to-end flow
 
-1. An analyst uploads a UTF-8 `.log` or `.txt` file from the dashboard/API, or
-   imports a local file with the CLI.
-2. The ingestion service validates size, extension, encoding, filename, and
-   explicit year without retaining uploaded bytes.
-3. Supported OpenSSH lines become deduplicated SQLite events; rejected lines
-   retain line numbers, evidence, and safe reasons.
-4. Four tested time-window rules examine stored events and insert only new
-   alerts.
-5. The CLI, Flask API, and React dashboard query the same database functions.
-6. Analysts can create a deterministic summary or explicitly opt into an
-   environment-configured LLM explanation.
-7. Local retrieval can ground an alert in bundled, attributed security sources;
-   citations are stored with the enrichment.
+1. A manually created account signs in through a CSRF-protected login flow.
+2. Flask resolves an opaque HttpOnly cookie to a hashed SQLite session, enforces
+   expiry, then applies the centralized permission required by the route.
+3. An authorized Analyst uploads UTF-8 OpenSSH evidence or uses the CLI.
+4. Ingestion validates size, extension, encoding, basename, and explicit year,
+   then stores parsed events and safe rejected-line details.
+5. Four deterministic rules create only new alerts.
+6. Viewer, Analyst, and Admin interfaces read through reusable database queries.
+7. Authorized Analysts can create deterministic summaries/enrichment or
+   explicitly invoke an environment-configured evidence-only LLM.
+8. Authentication, administration, imports, detections, explanations, and
+   knowledge ingestion produce bounded secret-free audit records.
 
-## Scope boundaries
+## Version 1.0 boundaries
 
-The completed project intentionally does not provide authentication, TLS
-termination, distributed workers, new log formats, live agents, automated
-blocking, or autonomous remediation. AI never decides that an alert exists and
-never changes detector evidence or severity.
+- OpenSSH password authentication is the only log family.
+- Detection and severity are rule-based; AI is explanation-only.
+- The local corpus is small and lexical. ATT&CK mappings indicate related
+  behavior, not proof.
+- Accounts are local. There is no public registration, OAuth, email recovery,
+  external identity provider, or multi-tenant isolation.
+- TLS is not terminated by the included stack. `COOKIE_SECURE=true` and a
+  trusted HTTPS proxy are required outside local loopback use.
+- SQLite and one Gunicorn worker suit a local/portfolio deployment, not
+  multi-instance high-volume production.
+- There is no live collection, automated blocking, or autonomous remediation.
 
-## Optional future work
+## Optional roadmap
 
-- Add authentication and role-based authorization before deployment to a shared
-  network.
-- Put a TLS-enabled reverse proxy in front of the application.
-- Add other log parsers through explicit schemas and independent test fixtures.
-- Move to PostgreSQL and asynchronous jobs if ingestion volume outgrows the
-  current single-host SQLite design.
-- Add export/reporting only after defining data-retention and redaction rules.
+Possible post-1.0 work includes explicitly tested additional parsers,
+PostgreSQL/async jobs, an external identity provider, TLS deployment guidance,
+semantic retrieval with corpus governance, retention/export policy, and
+operational observability. None is part of Version 1.0 and no Milestone 15 was
+started.

@@ -1,10 +1,14 @@
-import type { PageName } from "../types";
+import type { CurrentUser, PageName } from "../types";
 
 interface TopHeaderProps {
   page: PageName;
+  user: CurrentUser;
   apiOnline: boolean | null;
   detectionRunning: boolean;
+  canRunDetections: boolean;
   onRunDetections: () => void;
+  onAccount: () => void;
+  onLogout: () => void;
 }
 
 const titles: Record<PageName, { title: string; description: string }> = {
@@ -23,14 +27,30 @@ const titles: Record<PageName, { title: string; description: string }> = {
   imports: {
     title: "Import SSH logs",
     description: "Upload, validate, and track authentication-log ingestion"
+  },
+  account: {
+    title: "Account security",
+    description: "Manage your password and active server-side sessions"
+  },
+  users: {
+    title: "User administration",
+    description: "Create accounts, assign roles, and revoke access"
+  },
+  audit: {
+    title: "Security audit log",
+    description: "Review authentication and administrative activity"
   }
 };
 
 export function TopHeader({
   page,
+  user,
   apiOnline,
   detectionRunning,
-  onRunDetections
+  canRunDetections,
+  onRunDetections,
+  onAccount,
+  onLogout
 }: TopHeaderProps) {
   const current = titles[page];
   return (
@@ -54,14 +74,30 @@ export function TopHeader({
               ? "API unavailable"
               : "Checking API"}
         </div>
-        <button
-          className="primary-button"
-          type="button"
-          onClick={onRunDetections}
-          disabled={detectionRunning || apiOnline === false}
-        >
-          {detectionRunning ? "Running detections…" : "Run detections"}
-        </button>
+        {canRunDetections && (
+          <button
+            className="primary-button"
+            type="button"
+            onClick={onRunDetections}
+            disabled={detectionRunning || apiOnline === false}
+          >
+            {detectionRunning ? "Running detections…" : "Run detections"}
+          </button>
+        )}
+        <div className="user-menu" aria-label="Current user">
+          <button
+            className="user-button"
+            type="button"
+            aria-label={`Open account for ${user.display_name}`}
+            onClick={onAccount}
+          >
+            <span>{user.display_name}</span>
+            <small>{user.role}</small>
+          </button>
+          <button className="text-button" type="button" onClick={onLogout}>
+            Sign out
+          </button>
+        </div>
       </div>
     </header>
   );

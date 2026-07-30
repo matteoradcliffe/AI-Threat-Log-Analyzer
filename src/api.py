@@ -3,12 +3,14 @@
 import ipaddress
 import logging
 import os
+import secrets
+import sqlite3
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, TypeVar
 
-from flask import Flask, Response, jsonify, request
+from flask import Flask, Response, g, jsonify, request
 from flask_cors import CORS
 from werkzeug.exceptions import BadRequest
 
@@ -30,6 +32,7 @@ from database import (
     create_alert_enrichments_table,
     create_alert_summaries_table,
     create_alerts_table,
+    create_authentication_tables,
     create_auth_events_table,
     create_knowledge_tables,
     create_log_import_tables,
@@ -43,9 +46,55 @@ from database import (
     get_log_import,
     get_log_import_errors,
     get_log_imports,
+    get_audit_event,
+    get_audit_events,
+    get_auth_session_by_id,
+    get_auth_sessions_for_user,
+    get_user_by_id,
+    get_user_by_normalized_username,
+    get_users,
+    insert_audit_event,
+    insert_user,
     insert_alert_summary,
     insert_alerts,
     open_database,
+    count_active_admins,
+    revoke_auth_session,
+    revoke_user_sessions,
+    set_user_active,
+    update_session_csrf_hash,
+    update_user_password,
+    update_user_profile,
+)
+from auth import (
+    AuthConfig,
+    AuthorizationError,
+    GENERIC_LOGIN_ERROR,
+    InvalidCredentialsError,
+    PasswordValidationError,
+    ROLES,
+    SessionInvalidError,
+    UserValidationError,
+    authenticate_user,
+    create_session,
+    format_utc,
+    hash_password,
+    hash_token,
+    load_auth_config,
+    new_opaque_token,
+    normalize_username,
+    public_session,
+    public_user,
+    parse_utc,
+    require_permission,
+    resolve_session,
+    safe_ip_address,
+    sanitize_audit_metadata,
+    utc_now,
+    validate_display_name,
+    validate_role,
+    verify_csrf_token,
+    verify_password,
 )
 from detector import run_all_detections
 from enrichment import KnowledgeUnavailableError, generate_alert_enrichment
@@ -81,6 +130,28 @@ class RequestValidationError(ValueError):
     """Raised when an API request contains invalid client input."""
 
 
+class CsrfValidationError(PermissionError):
+    """Raised when a state-changing request lacks its session-bound token."""
+
+
+_ViewFunction = TypeVar("_ViewFunction", bound=Callable[..., object])
+
+
+def public_route(function: _ViewFunction) -> _ViewFunction:
+    """Mark an explicitly public endpoint for the route-inventory guard."""
+    setattr(function, "_auth_public", True)
+    return function
+
+
+def permission_required(permission: str) -> Callable[[_ViewFunction], _ViewFunction]:
+    """Attach one centralized permission requirement to a Flask view."""
+    def decorate(function: _ViewFunction) -> _ViewFunction:
+        setattr(function, "_auth_permission", permission)
+        return function
+
+    return decorate
+
+
 def _success(data: object, status: int = 200) -> tuple[Response, int]:
     """Return the standard successful JSON envelope."""
     return jsonify({"success": True, "data": data}), status
@@ -100,6 +171,7 @@ def _initialize_database(database_path: str | Path) -> None:
         create_knowledge_tables(connection)
         create_alert_enrichments_table(connection)
         create_log_import_tables(connection)
+        create_authentication_tables(connection)
 
 
 def _validate_allowed_query_parameters(allowed: set[str]) -> None:
@@ -180,6 +252,60 @@ def _validate_positive_id(value: str, label: str) -> int:
     if identifier < 1:
         raise RequestValidationError(f"{label} must be a positive integer")
     return identifier
+
+
+def _strict_json_object(
+    *,
+    required: set[str] | None = None,
+    allowed: set[str] | None = None,
+) -> dict[str, object]:
+    """Read one JSON object and reject missing, unknown, or repeated ambiguity."""
+    if not request.is_json:
+        raise RequestValidationError("Request body must use application/json")
+    try:
+        body = request.get_json(silent=False)
+    except BadRequest as error:
+        raise RequestValidationError("Request body contains invalid JSON") from error
+    if not isinstance(body, dict):
+        raise RequestValidationError("JSON request body must be an object")
+    required_fields = required or set()
+    allowed_fields = allowed if allowed is not None else required_fields
+    missing = required_fields - set(body)
+    if missing:
+        raise RequestValidationError(
+            f"Missing JSON field(s): {', '.join(sorted(missing))}"
+        )
+    unknown = set(body) - allowed_fields
+    if unknown:
+        raise RequestValidationError(
+            f"Unsupported JSON field(s): {', '.join(sorted(unknown))}"
+        )
+    return body
+
+
+def _required_body_text(
+    body: dict[str, object], name: str, *, maximum: int = 1024
+) -> str:
+    value = body.get(name)
+    if not isinstance(value, str):
+        raise RequestValidationError(f"{name} must be text")
+    if not value or len(value) > maximum:
+        raise RequestValidationError(
+            f"{name} must contain between 1 and {maximum} characters"
+        )
+    return value
+
+
+def _optional_query_boolean(name: str) -> bool | None:
+    value = _optional_text(name)
+    if value is None:
+        return None
+    normalized = value.lower()
+    if normalized == "true":
+        return True
+    if normalized == "false":
+        return False
+    raise RequestValidationError(f"{name} must be true or false")
 
 
 def _normalize_choice(
@@ -298,7 +424,11 @@ def _configure_cors(app: Flask) -> None:
         return
     if origin == "*":
         raise ValueError("FRONTEND_ORIGIN must be an explicit origin, not '*'")
-    CORS(app, resources={r"/api/*": {"origins": [origin]}})
+    CORS(
+        app,
+        resources={r"/api/*": {"origins": [origin]}},
+        supports_credentials=True,
+    )
 
 
 def create_app(database_path: str | Path | None = None) -> Flask:
@@ -313,14 +443,676 @@ def create_app(database_path: str | Path | None = None) -> Flask:
     app.config["MAX_CONTENT_LENGTH"] = (
         app.config["MAX_UPLOAD_SIZE_BYTES"] + 1024 * 1024
     )
+    app.config["AUTH_CONFIG"] = load_auth_config()
     _configure_cors(app)
     _initialize_database(app.config["DATABASE_PATH"])
 
+    auth_config: AuthConfig = app.config["AUTH_CONFIG"]
+
+    def client_ip() -> str:
+        return safe_ip_address(request.remote_addr)
+
+    def audit(
+        connection: sqlite3.Connection,
+        action: str,
+        target_type: str,
+        *,
+        target_id: object | None = None,
+        outcome: str = "success",
+        metadata: dict[str, object] | None = None,
+        actor_user: dict[str, object] | None = None,
+        actor_username: str | None = None,
+    ) -> int:
+        current = actor_user or getattr(g, "current_user", None)
+        return insert_audit_event(
+            connection,
+            actor_user_id=int(current["id"]) if current is not None else None,
+            actor_username=(
+                str(current["username"])
+                if current is not None
+                else (actor_username or "anonymous")[:64]
+            ),
+            action=action,
+            target_type=target_type,
+            target_id=str(target_id) if target_id is not None else None,
+            outcome=outcome,
+            ip_address=client_ip(),
+            metadata=sanitize_audit_metadata(metadata),
+            now=format_utc(utc_now()),
+        )
+
+    def set_session_cookie(response: Response, token: str) -> None:
+        response.set_cookie(
+            auth_config.session_cookie_name,
+            token,
+            max_age=auth_config.session_absolute_hours * 3600,
+            httponly=True,
+            secure=auth_config.cookie_secure,
+            samesite=auth_config.cookie_samesite,
+            path="/",
+        )
+
+    def clear_session_cookie(response: Response) -> None:
+        response.delete_cookie(
+            auth_config.session_cookie_name,
+            httponly=True,
+            secure=auth_config.cookie_secure,
+            samesite=auth_config.cookie_samesite,
+            path="/",
+        )
+
+    def set_preauth_cookie(response: Response, token: str) -> None:
+        response.set_cookie(
+            auth_config.preauth_cookie_name,
+            token,
+            max_age=600,
+            httponly=True,
+            secure=auth_config.cookie_secure,
+            samesite=auth_config.cookie_samesite,
+            path="/api/auth",
+        )
+
+    def clear_preauth_cookie(response: Response) -> None:
+        response.delete_cookie(
+            auth_config.preauth_cookie_name,
+            httponly=True,
+            secure=auth_config.cookie_secure,
+            samesite=auth_config.cookie_samesite,
+            path="/api/auth",
+        )
+
+    @app.before_request
+    def enforce_authentication() -> tuple[Response, int] | None:
+        """Inventory every route and enforce sessions, permissions, and CSRF."""
+        g.current_user = None
+        g.current_session = None
+        endpoint = request.endpoint
+        view = app.view_functions.get(endpoint) if endpoint else None
+        if view is None:
+            return None
+        is_public = bool(getattr(view, "_auth_public", False))
+        raw_token = request.cookies.get(auth_config.session_cookie_name)
+        if is_public:
+            if endpoint == "auth_csrf" and raw_token:
+                with closing(
+                    open_database(app.config["DATABASE_PATH"])
+                ) as connection:
+                    try:
+                        user, session = resolve_session(
+                            connection, raw_token, auth_config
+                        )
+                    except SessionInvalidError:
+                        return None
+                    g.current_user = user
+                    g.current_session = session
+            return None
+
+        permission = getattr(view, "_auth_permission", None)
+        if permission is None:
+            logging.error("Route missing authentication inventory: %s", endpoint)
+            return _error("Internal server error", 500)
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            try:
+                user, session = resolve_session(
+                    connection, raw_token, auth_config
+                )
+            except SessionInvalidError as error:
+                return _error(str(error), 401)
+        g.current_user = user
+        g.current_session = session
+        try:
+            require_permission(user, permission)
+        except AuthorizationError as error:
+            return _error(str(error), 403)
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+            supplied = request.headers.get("X-CSRF-Token")
+            if not verify_csrf_token(session, supplied):
+                return _error("CSRF validation failed", 403)
+        return None
+
     @app.get("/api/health")
+    @public_route
     def health() -> tuple[Response, int]:
         return _success({"status": "ok"})
 
+    @app.get("/api/auth/csrf")
+    @public_route
+    def auth_csrf() -> tuple[Response, int]:
+        csrf_token = new_opaque_token()
+        current_session = getattr(g, "current_session", None)
+        response, status = _success(
+            {
+                "csrf_token": csrf_token,
+                "authenticated": current_session is not None,
+            }
+        )
+        if current_session is None:
+            set_preauth_cookie(response, csrf_token)
+        else:
+            with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+                update_session_csrf_hash(
+                    connection,
+                    current_session["id"],
+                    hash_token(csrf_token),
+                )
+        response.headers["Cache-Control"] = "no-store"
+        return response, status
+
+    @app.post("/api/auth/login")
+    @public_route
+    def login() -> tuple[Response, int]:
+        preauth_cookie = request.cookies.get(auth_config.preauth_cookie_name)
+        supplied_csrf = request.headers.get("X-CSRF-Token")
+        if (
+            not preauth_cookie
+            or not supplied_csrf
+            or len(preauth_cookie) > 256
+            or not secrets.compare_digest(preauth_cookie, supplied_csrf)
+        ):
+            return _error("CSRF validation failed", 403)
+        body = _strict_json_object(
+            required={"username", "password"},
+            allowed={"username", "password"},
+        )
+        username = _required_body_text(body, "username", maximum=128)
+        password = _required_body_text(
+            body, "password", maximum=auth_config.max_password_length
+        )
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            before_user = None
+            attempted_at = utc_now()
+            try:
+                normalized = normalize_username(username)
+                before_user = get_user_by_normalized_username(
+                    connection, normalized
+                )
+            except UserValidationError:
+                normalized = username.strip().casefold()[:64]
+            was_locked = bool(
+                before_user
+                and before_user["locked_until"]
+                and parse_utc(before_user["locked_until"]) > attempted_at
+            )
+            try:
+                user = authenticate_user(
+                    connection,
+                    username,
+                    password,
+                    auth_config,
+                    now=attempted_at,
+                )
+            except InvalidCredentialsError:
+                after_user = (
+                    get_user_by_normalized_username(connection, normalized)
+                    if normalized
+                    else None
+                )
+                audit(
+                    connection,
+                    "login_failure",
+                    "user",
+                    target_id=after_user["id"] if after_user else None,
+                    outcome="failure",
+                    actor_username=normalized or "invalid-login",
+                )
+                if (
+                    after_user
+                    and after_user["locked_until"]
+                    and not was_locked
+                ):
+                    audit(
+                        connection,
+                        "account_lockout",
+                        "user",
+                        target_id=after_user["id"],
+                        outcome="failure",
+                        actor_username=after_user["username"],
+                    )
+                response, status = _error(GENERIC_LOGIN_ERROR, 401)
+                clear_preauth_cookie(response)
+                return response, status
+
+            created = create_session(
+                connection,
+                user,
+                auth_config,
+                ip_address=client_ip(),
+                user_agent=request.headers.get("User-Agent"),
+            )
+            audit(
+                connection,
+                "login_success",
+                "session",
+                target_id=created.record["id"],
+                actor_user=user,
+            )
+        response, status = _success(
+            {
+                "user": public_user(user),
+                "csrf_token": created.csrf_token,
+            }
+        )
+        set_session_cookie(response, created.session_token)
+        clear_preauth_cookie(response)
+        response.headers["Cache-Control"] = "no-store"
+        return response, status
+
+    @app.post("/api/auth/logout")
+    @permission_required("manage_own_account")
+    def logout() -> tuple[Response, int]:
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            revoke_auth_session(
+                connection,
+                g.current_session["id"],
+                format_utc(utc_now()),
+            )
+            audit(
+                connection,
+                "logout",
+                "session",
+                target_id=g.current_session["id"],
+            )
+        response, status = _success({"logged_out": True})
+        clear_session_cookie(response)
+        return response, status
+
+    @app.get("/api/auth/me")
+    @permission_required("manage_own_account")
+    def auth_me() -> tuple[Response, int]:
+        return _success(public_user(g.current_user))
+
+    @app.post("/api/auth/change-password")
+    @permission_required("manage_own_account")
+    def change_password() -> tuple[Response, int]:
+        body = _strict_json_object(
+            required={"current_password", "new_password"},
+            allowed={"current_password", "new_password"},
+        )
+        current_password = _required_body_text(
+            body,
+            "current_password",
+            maximum=auth_config.max_password_length + 1,
+        )
+        new_password = _required_body_text(
+            body,
+            "new_password",
+            maximum=auth_config.max_password_length + 1,
+        )
+        if not verify_password(
+            g.current_user["password_hash"], current_password, auth_config
+        ):
+            return _error("Current password is incorrect", 400)
+        try:
+            new_hash = hash_password(new_password, auth_config)
+        except PasswordValidationError as error:
+            return _error(str(error), 400)
+        now = format_utc(utc_now())
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            update_user_password(
+                connection, g.current_user["id"], new_hash, now
+            )
+            revoked = revoke_user_sessions(
+                connection, g.current_user["id"], now
+            )
+            audit(
+                connection,
+                "password_change",
+                "user",
+                target_id=g.current_user["id"],
+                metadata={"sessions_revoked": revoked},
+            )
+        response, status = _success(
+            {"password_changed": True, "sessions_revoked": revoked}
+        )
+        clear_session_cookie(response)
+        return response, status
+
+    @app.get("/api/auth/sessions")
+    @permission_required("manage_own_account")
+    def own_sessions() -> tuple[Response, int]:
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            sessions = get_auth_sessions_for_user(
+                connection, g.current_user["id"]
+            )
+        return _success(
+            [
+                public_session(item, g.current_session["id"])
+                for item in sessions
+            ]
+        )
+
+    @app.delete("/api/auth/sessions/<session_id>")
+    @permission_required("manage_own_account")
+    def revoke_own_session(session_id: str) -> tuple[Response, int]:
+        identifier = _validate_positive_id(session_id, "session_id")
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            selected = get_auth_session_by_id(connection, identifier)
+            if (
+                selected is None
+                or selected["user_id"] != g.current_user["id"]
+            ):
+                return _error("Session not found", 404)
+            revoked = revoke_auth_session(
+                connection, identifier, format_utc(utc_now())
+            )
+            audit(
+                connection,
+                "session_revocation",
+                "session",
+                target_id=identifier,
+                metadata={"scope": "own"},
+            )
+        response, status = _success({"revoked": revoked})
+        if identifier == g.current_session["id"]:
+            clear_session_cookie(response)
+        return response, status
+
+    def ensure_admin_change_is_safe(
+        connection: sqlite3.Connection,
+        user: dict[str, object],
+        *,
+        next_role: str | None = None,
+        next_active: bool | None = None,
+    ) -> None:
+        remains_admin = (
+            (next_role if next_role is not None else user["role"]) == "admin"
+            and (
+                next_active
+                if next_active is not None
+                else bool(user["is_active"])
+            )
+        )
+        if (
+            user["role"] == "admin"
+            and bool(user["is_active"])
+            and not remains_admin
+            and count_active_admins(connection) <= 1
+        ):
+            raise RequestValidationError(
+                "The final active Admin cannot be demoted or deactivated"
+            )
+
+    @app.get("/api/users")
+    @permission_required("manage_users")
+    def list_users() -> tuple[Response, int]:
+        _validate_allowed_query_parameters({"search", "role", "active", "limit"})
+        search = _optional_text("search")
+        role = _normalize_choice(_optional_text("role"), "role", ROLES)
+        active = _optional_query_boolean("active")
+        limit = _validate_limit(_optional_text("limit")) or 200
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            users = get_users(
+                connection,
+                search=search,
+                role=role,
+                active=active,
+                limit=limit,
+            )
+        return _success([public_user(user) for user in users])
+
+    @app.post("/api/users")
+    @permission_required("manage_users")
+    def create_user() -> tuple[Response, int]:
+        body = _strict_json_object(
+            required={"username", "display_name", "password", "role"},
+            allowed={"username", "display_name", "password", "role"},
+        )
+        username = _required_body_text(body, "username", maximum=64).strip()
+        try:
+            normalized = normalize_username(username)
+            display_name = validate_display_name(
+                _required_body_text(body, "display_name", maximum=100)
+            )
+            role = validate_role(_required_body_text(body, "role", maximum=20))
+            password_hash = hash_password(
+                _required_body_text(
+                    body,
+                    "password",
+                    maximum=auth_config.max_password_length + 1,
+                ),
+                auth_config,
+            )
+        except (UserValidationError, PasswordValidationError) as error:
+            return _error(str(error), 400)
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            try:
+                user = insert_user(
+                    connection,
+                    username=username,
+                    normalized_username=normalized,
+                    display_name=display_name,
+                    password_hash=password_hash,
+                    role=role,
+                    now=format_utc(utc_now()),
+                )
+            except sqlite3.IntegrityError:
+                return _error("A user with that username already exists", 409)
+            audit(
+                connection,
+                "user_creation",
+                "user",
+                target_id=user["id"],
+                metadata={"role": role},
+            )
+        return _success(public_user(user), 201)
+
+    @app.get("/api/users/<user_id>")
+    @permission_required("manage_users")
+    def user_detail(user_id: str) -> tuple[Response, int]:
+        identifier = _validate_positive_id(user_id, "user_id")
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            user = get_user_by_id(connection, identifier)
+        if user is None:
+            return _error("User not found", 404)
+        return _success(public_user(user))
+
+    @app.patch("/api/users/<user_id>")
+    @permission_required("manage_users")
+    def update_user(user_id: str) -> tuple[Response, int]:
+        identifier = _validate_positive_id(user_id, "user_id")
+        body = _strict_json_object(allowed={"display_name", "role"})
+        if not body:
+            raise RequestValidationError(
+                "At least one of display_name or role is required"
+            )
+        try:
+            display_name = (
+                validate_display_name(
+                    _required_body_text(body, "display_name", maximum=100)
+                )
+                if "display_name" in body
+                else None
+            )
+            role = (
+                validate_role(_required_body_text(body, "role", maximum=20))
+                if "role" in body
+                else None
+            )
+        except UserValidationError as error:
+            return _error(str(error), 400)
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            selected = get_user_by_id(connection, identifier)
+            if selected is None:
+                return _error("User not found", 404)
+            ensure_admin_change_is_safe(connection, selected, next_role=role)
+            previous_role = selected["role"]
+            updated = update_user_profile(
+                connection,
+                identifier,
+                display_name=display_name,
+                role=role,
+                now=format_utc(utc_now()),
+            )
+            if updated is None:
+                raise RuntimeError("User update failed")
+            action = "role_change" if role and role != previous_role else "user_update"
+            audit(
+                connection,
+                action,
+                "user",
+                target_id=identifier,
+                metadata={
+                    "previous_role": previous_role,
+                    "role": updated["role"],
+                    "display_name_changed": display_name is not None,
+                },
+            )
+        return _success(public_user(updated))
+
+    @app.post("/api/users/<user_id>/reset-password")
+    @permission_required("manage_users")
+    def reset_user_password(user_id: str) -> tuple[Response, int]:
+        identifier = _validate_positive_id(user_id, "user_id")
+        body = _strict_json_object(
+            required={"new_password"}, allowed={"new_password"}
+        )
+        try:
+            password_hash = hash_password(
+                _required_body_text(
+                    body,
+                    "new_password",
+                    maximum=auth_config.max_password_length + 1,
+                ),
+                auth_config,
+            )
+        except PasswordValidationError as error:
+            return _error(str(error), 400)
+        now = format_utc(utc_now())
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            selected = get_user_by_id(connection, identifier)
+            if selected is None:
+                return _error("User not found", 404)
+            update_user_password(connection, identifier, password_hash, now)
+            revoked = revoke_user_sessions(connection, identifier, now)
+            audit(
+                connection,
+                "password_reset",
+                "user",
+                target_id=identifier,
+                metadata={"sessions_revoked": revoked},
+            )
+        response, status = _success(
+            {"password_reset": True, "sessions_revoked": revoked}
+        )
+        if identifier == g.current_user["id"]:
+            clear_session_cookie(response)
+        return response, status
+
+    def change_user_activation(
+        user_id: str, active: bool
+    ) -> tuple[Response, int]:
+        identifier = _validate_positive_id(user_id, "user_id")
+        _validate_empty_json_body()
+        now = format_utc(utc_now())
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            selected = get_user_by_id(connection, identifier)
+            if selected is None:
+                return _error("User not found", 404)
+            ensure_admin_change_is_safe(
+                connection, selected, next_active=active
+            )
+            updated = set_user_active(connection, identifier, active, now)
+            if updated is None:
+                raise RuntimeError("User activation update failed")
+            revoked = 0
+            if not active:
+                revoked = revoke_user_sessions(connection, identifier, now)
+            audit(
+                connection,
+                "account_activation" if active else "account_deactivation",
+                "user",
+                target_id=identifier,
+                metadata={"sessions_revoked": revoked},
+            )
+        response, status = _success(public_user(updated))
+        if not active and identifier == g.current_user["id"]:
+            clear_session_cookie(response)
+        return response, status
+
+    @app.post("/api/users/<user_id>/activate")
+    @permission_required("manage_users")
+    def activate_user(user_id: str) -> tuple[Response, int]:
+        return change_user_activation(user_id, True)
+
+    @app.post("/api/users/<user_id>/deactivate")
+    @permission_required("manage_users")
+    def deactivate_user(user_id: str) -> tuple[Response, int]:
+        return change_user_activation(user_id, False)
+
+    @app.get("/api/users/<user_id>/sessions")
+    @permission_required("manage_all_sessions")
+    def user_sessions(user_id: str) -> tuple[Response, int]:
+        identifier = _validate_positive_id(user_id, "user_id")
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            selected = get_user_by_id(connection, identifier)
+            if selected is None:
+                return _error("User not found", 404)
+            sessions = get_auth_sessions_for_user(connection, identifier)
+        return _success(
+            [
+                public_session(session, g.current_session["id"])
+                for session in sessions
+            ]
+        )
+
+    @app.delete("/api/users/<user_id>/sessions")
+    @permission_required("manage_all_sessions")
+    def revoke_all_user_sessions(user_id: str) -> tuple[Response, int]:
+        identifier = _validate_positive_id(user_id, "user_id")
+        now = format_utc(utc_now())
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            selected = get_user_by_id(connection, identifier)
+            if selected is None:
+                return _error("User not found", 404)
+            revoked = revoke_user_sessions(connection, identifier, now)
+            audit(
+                connection,
+                "session_revocation",
+                "user",
+                target_id=identifier,
+                metadata={"scope": "all", "sessions_revoked": revoked},
+            )
+        response, status = _success({"sessions_revoked": revoked})
+        if identifier == g.current_user["id"]:
+            clear_session_cookie(response)
+        return response, status
+
+    @app.get("/api/audit-events")
+    @permission_required("view_audit_logs")
+    def list_audit_events() -> tuple[Response, int]:
+        _validate_allowed_query_parameters(
+            {"actor", "action", "outcome", "limit"}
+        )
+        actor = _optional_text("actor")
+        action = _optional_text("action")
+        outcome = _normalize_choice(
+            _optional_text("outcome"),
+            "outcome",
+            {"success", "failure"},
+        )
+        limit = _validate_limit(_optional_text("limit")) or 100
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            events = get_audit_events(
+                connection,
+                actor=actor,
+                action=action,
+                outcome=outcome,
+                limit=limit,
+            )
+        return _success(events)
+
+    @app.get("/api/audit-events/<audit_id>")
+    @permission_required("view_audit_logs")
+    def audit_event_detail(audit_id: str) -> tuple[Response, int]:
+        identifier = _validate_positive_id(audit_id, "audit_id")
+        with closing(open_database(app.config["DATABASE_PATH"])) as connection:
+            event = get_audit_event(connection, identifier)
+        if event is None:
+            return _error("Audit event not found", 404)
+        return _success(event)
+
     @app.get("/api/events")
+    @permission_required("view_events")
     def list_events() -> tuple[Response, int]:
         _validate_allowed_query_parameters(
             {"ip", "username", "event_type", "start_time", "end_time", "limit"}
@@ -351,6 +1143,7 @@ def create_app(database_path: str | Path | None = None) -> Flask:
         return _success(events)
 
     @app.get("/api/events/<event_id>")
+    @permission_required("view_events")
     def event_detail(event_id: str) -> tuple[Response, int]:
         identifier = _validate_positive_id(event_id, "event_id")
         with closing(open_database(app.config["DATABASE_PATH"])) as connection:
@@ -360,6 +1153,7 @@ def create_app(database_path: str | Path | None = None) -> Flask:
         return _success(event)
 
     @app.get("/api/alerts")
+    @permission_required("view_alerts")
     def list_alerts() -> tuple[Response, int]:
         _validate_allowed_query_parameters(
             {
@@ -399,6 +1193,7 @@ def create_app(database_path: str | Path | None = None) -> Flask:
         return _success(alerts)
 
     @app.get("/api/alerts/<alert_id>")
+    @permission_required("view_alerts")
     def alert_detail(alert_id: str) -> tuple[Response, int]:
         identifier = _validate_positive_id(alert_id, "alert_id")
         with closing(open_database(app.config["DATABASE_PATH"])) as connection:
@@ -410,6 +1205,7 @@ def create_app(database_path: str | Path | None = None) -> Flask:
         return _success(_alert_with_summary(alert, summary, enrichment))
 
     @app.post("/api/detections/run")
+    @permission_required("run_detections")
     def run_detections() -> tuple[Response, int]:
         _validate_empty_json_body()
         with closing(open_database(app.config["DATABASE_PATH"])) as connection:
@@ -418,6 +1214,15 @@ def create_app(database_path: str | Path | None = None) -> Flask:
                 alert for alerts in alerts_by_type.values() for alert in alerts
             ]
             inserted_count = insert_alerts(connection, detected_alerts)
+            audit(
+                connection,
+                "detection_run",
+                "alerts",
+                metadata={
+                    "detected_count": len(detected_alerts),
+                    "inserted_count": inserted_count,
+                },
+            )
         return _success(
             {
                 "detected_count": len(detected_alerts),
@@ -430,6 +1235,7 @@ def create_app(database_path: str | Path | None = None) -> Flask:
         )
 
     @app.post("/api/alerts/<alert_id>/summarize")
+    @permission_required("generate_summaries")
     def summarize_alert(alert_id: str) -> tuple[Response, int]:
         identifier = _validate_positive_id(alert_id, "alert_id")
         use_ai = _parse_summary_body()
@@ -483,10 +1289,18 @@ def create_app(database_path: str | Path | None = None) -> Flask:
             )
             if summary is None:
                 raise RuntimeError("Summary storage failed")
+            audit(
+                connection,
+                "summary_generation",
+                "alert",
+                target_id=identifier,
+                metadata={"provider": provider_name, "created": inserted},
+            )
         status = 201 if inserted else 200
         return _success(_summary_response_data(summary, created=inserted), status)
 
     @app.get("/api/knowledge/search")
+    @permission_required("search_knowledge")
     def search_local_knowledge() -> tuple[Response, int]:
         _validate_allowed_query_parameters({"q", "top_k"})
         query = _optional_text("q")
@@ -507,6 +1321,7 @@ def create_app(database_path: str | Path | None = None) -> Flask:
         return _success(results)
 
     @app.post("/api/knowledge/ingest")
+    @permission_required("ingest_knowledge")
     def ingest_local_knowledge() -> tuple[Response, int]:
         _validate_empty_json_body()
         with closing(open_database(app.config["DATABASE_PATH"])) as connection:
@@ -514,9 +1329,20 @@ def create_app(database_path: str | Path | None = None) -> Flask:
                 stats = ingest_knowledge_directory(connection)
             except KnowledgeIngestError as error:
                 return _error(str(error), 400)
+            audit(
+                connection,
+                "knowledge_ingestion",
+                "knowledge",
+                metadata={
+                    "inserted": stats["inserted"],
+                    "updated": stats["updated"],
+                    "chunks": stats["chunks"],
+                },
+            )
         return _success(stats, 201 if stats["inserted"] or stats["updated"] else 200)
 
     @app.get("/api/alerts/<alert_id>/enrichment")
+    @permission_required("view_enrichments")
     def get_enrichment(alert_id: str) -> tuple[Response, int]:
         identifier = _validate_positive_id(alert_id, "alert_id")
         with closing(open_database(app.config["DATABASE_PATH"])) as connection:
@@ -527,6 +1353,7 @@ def create_app(database_path: str | Path | None = None) -> Flask:
         return _success(enrichment)
 
     @app.post("/api/alerts/<alert_id>/enrich")
+    @permission_required("generate_enrichments")
     def enrich_alert(alert_id: str) -> tuple[Response, int]:
         identifier = _validate_positive_id(alert_id, "alert_id")
         use_ai = _parse_summary_body()
@@ -544,10 +1371,18 @@ def create_app(database_path: str | Path | None = None) -> Flask:
                 return _error(str(error), 400)
             except AIProviderError:
                 return _error("AI enrichment provider failed", 500)
+            audit(
+                connection,
+                "enrichment_generation",
+                "alert",
+                target_id=identifier,
+                metadata={"method": enrichment["method"], "created": created},
+            )
         status = 201 if created else 200
         return _success({**enrichment, "created": created}, status)
 
     @app.post("/api/imports")
+    @permission_required("upload_logs")
     def upload_log_import() -> tuple[Response, int]:
         allowed_form_fields = {"run_detections", "default_year"}
         unknown_fields = set(request.form) - allowed_form_fields
@@ -586,9 +1421,22 @@ def create_app(database_path: str | Path | None = None) -> Flask:
                 return _error(str(error), 413)
             except LogImportError as error:
                 return _error(str(error), 400)
+            audit(
+                connection,
+                "log_import",
+                "import",
+                target_id=result["id"],
+                metadata={
+                    "filename": result["original_filename"],
+                    "inserted_events": result["inserted_events"],
+                    "rejected_lines": result["rejected_lines"],
+                    "alerts_inserted": result["alerts_inserted"],
+                },
+            )
         return _success(result, 201)
 
     @app.get("/api/imports")
+    @permission_required("view_imports")
     def list_log_imports() -> tuple[Response, int]:
         _validate_allowed_query_parameters({"limit", "status"})
         limit = _validate_limit(_optional_text("limit")) or 50
@@ -600,6 +1448,7 @@ def create_app(database_path: str | Path | None = None) -> Flask:
         return _success(imports)
 
     @app.get("/api/imports/<import_id>")
+    @permission_required("view_imports")
     def log_import_detail(import_id: str) -> tuple[Response, int]:
         identifier = _validate_positive_id(import_id, "import_id")
         with closing(open_database(app.config["DATABASE_PATH"])) as connection:
@@ -609,6 +1458,7 @@ def create_app(database_path: str | Path | None = None) -> Flask:
         return _success(result)
 
     @app.get("/api/imports/<import_id>/errors")
+    @permission_required("view_imports")
     def log_import_errors(import_id: str) -> tuple[Response, int]:
         identifier = _validate_positive_id(import_id, "import_id")
         with closing(open_database(app.config["DATABASE_PATH"])) as connection:
@@ -619,6 +1469,7 @@ def create_app(database_path: str | Path | None = None) -> Flask:
         return _success(errors)
 
     @app.get("/api/stats")
+    @permission_required("view_dashboard")
     def stats() -> tuple[Response, int]:
         with closing(open_database(app.config["DATABASE_PATH"])) as connection:
             dashboard_stats = get_dashboard_stats(connection)

@@ -1,6 +1,8 @@
 """Command-line investigation interface for stored events and alerts."""
 
 import argparse
+import getpass
+import sqlite3
 import sys
 from collections.abc import Sequence
 from contextlib import closing
@@ -28,6 +30,7 @@ from database import (
     create_alert_summaries_table,
     create_alerts_table,
     create_auth_events_table,
+    create_authentication_tables,
     create_knowledge_tables,
     create_log_import_tables,
     get_alert_by_id,
@@ -41,9 +44,32 @@ from database import (
     get_events_by_type,
     get_events_by_username,
     get_log_imports,
+    count_active_admins,
+    get_auth_session_by_id,
+    get_auth_sessions_for_user,
+    get_user_by_normalized_username,
+    get_users,
+    insert_audit_event,
+    insert_user,
     insert_alert_summary,
     insert_alerts,
     open_database,
+    revoke_auth_session,
+    revoke_user_sessions,
+    set_user_active,
+    update_user_password,
+    update_user_profile,
+)
+from auth import (
+    ROLES,
+    format_utc,
+    hash_password,
+    load_auth_config,
+    normalize_username,
+    sanitize_audit_metadata,
+    utc_now,
+    validate_display_name,
+    validate_role,
 )
 from detector import run_all_detections
 from enrichment import KnowledgeUnavailableError, generate_alert_enrichment
@@ -203,6 +229,45 @@ def build_parser() -> argparse.ArgumentParser:
         "import-details", help="Show one import and its rejected lines."
     )
     import_detail_parser.add_argument("--import-id", type=int, required=True)
+
+    users_parser = subparsers.add_parser(
+        "users", help="Create and manage local application users."
+    )
+    user_commands = users_parser.add_subparsers(
+        dest="users_command", required=True
+    )
+    user_create = user_commands.add_parser("create", help="Create one user.")
+    user_create.add_argument("--username", required=True)
+    user_create.add_argument("--display-name", required=True)
+    user_create.add_argument("--role", choices=sorted(ROLES), required=True)
+    user_list = user_commands.add_parser("list", help="List users.")
+    user_list.add_argument("--role", choices=sorted(ROLES))
+    user_list.add_argument(
+        "--active", choices=("true", "false"), help="Filter account status."
+    )
+    user_set_role = user_commands.add_parser(
+        "set-role", help="Change one user's role."
+    )
+    user_set_role.add_argument("--username", required=True)
+    user_set_role.add_argument("--role", choices=sorted(ROLES), required=True)
+    for command in ("activate", "deactivate", "reset-password"):
+        selected = user_commands.add_parser(
+            command, help=f"{command.replace('-', ' ').title()} for one user."
+        )
+        selected.add_argument("--username", required=True)
+
+    sessions_parser = subparsers.add_parser(
+        "sessions", help="List or revoke server-side sessions."
+    )
+    session_commands = sessions_parser.add_subparsers(
+        dest="sessions_command", required=True
+    )
+    session_list = session_commands.add_parser("list", help="List user sessions.")
+    session_list.add_argument("--username", required=True)
+    session_revoke = session_commands.add_parser(
+        "revoke", help="Revoke one session ID."
+    )
+    session_revoke.add_argument("--session-id", type=int, required=True)
     return parser
 
 
@@ -655,6 +720,251 @@ def _show_import_detail(
     return True
 
 
+def _prompt_password() -> str:
+    """Read and confirm a password without accepting it on the command line."""
+    first = getpass.getpass("Password: ")
+    second = getpass.getpass("Confirm password: ")
+    if first != second:
+        raise ValueError("Passwords do not match")
+    return first
+
+
+def _cli_audit(
+    connection: sqlite3.Connection,
+    action: str,
+    target_type: str,
+    *,
+    target_id: object | None = None,
+    metadata: dict[str, object] | None = None,
+) -> None:
+    insert_audit_event(
+        connection,
+        actor_user_id=None,
+        actor_username="cli",
+        action=action,
+        target_type=target_type,
+        target_id=str(target_id) if target_id is not None else None,
+        outcome="success",
+        ip_address="local-cli",
+        metadata=sanitize_audit_metadata(metadata),
+        now=format_utc(utc_now()),
+    )
+
+
+def _find_cli_user(
+    connection: sqlite3.Connection, username: str
+) -> dict[str, object]:
+    normalized = normalize_username(username)
+    user = get_user_by_normalized_username(connection, normalized)
+    if user is None:
+        raise ValueError(f"User was not found: {username}")
+    return user
+
+
+def _ensure_cli_admin_change_safe(
+    connection: sqlite3.Connection,
+    user: dict[str, object],
+    *,
+    next_role: str | None = None,
+    next_active: bool | None = None,
+) -> None:
+    remains_admin = (
+        (next_role if next_role is not None else user["role"]) == "admin"
+        and (
+            next_active
+            if next_active is not None
+            else bool(user["is_active"])
+        )
+    )
+    if (
+        user["role"] == "admin"
+        and bool(user["is_active"])
+        and not remains_admin
+        and count_active_admins(connection) <= 1
+    ):
+        raise ValueError("The final active Admin cannot be demoted or deactivated")
+
+
+def _run_users_command(
+    arguments: argparse.Namespace, database_path: str | Path
+) -> None:
+    config = load_auth_config()
+    with closing(open_database(database_path)) as connection:
+        create_authentication_tables(connection)
+        command = arguments.users_command
+        if command == "create":
+            username = arguments.username.strip()
+            normalized = normalize_username(username)
+            display_name = validate_display_name(arguments.display_name)
+            role = validate_role(arguments.role)
+            password_hash = hash_password(_prompt_password(), config)
+            try:
+                user = insert_user(
+                    connection,
+                    username=username,
+                    normalized_username=normalized,
+                    display_name=display_name,
+                    password_hash=password_hash,
+                    role=role,
+                    now=format_utc(utc_now()),
+                )
+            except sqlite3.IntegrityError as error:
+                raise ValueError(
+                    "A user with that username already exists"
+                ) from error
+            _cli_audit(
+                connection,
+                "user_creation",
+                "user",
+                target_id=user["id"],
+                metadata={"role": role},
+            )
+            print(f"Created {role} user {user['username']} (ID {user['id']}).")
+            return
+        if command == "list":
+            active = (
+                arguments.active == "true"
+                if arguments.active is not None
+                else None
+            )
+            users = get_users(
+                connection, role=arguments.role, active=active, limit=1000
+            )
+            if not users:
+                print("No users found.")
+                return
+            print(
+                format_table(
+                    ["ID", "Username", "Display Name", "Role", "Active"],
+                    [
+                        (
+                            user["id"],
+                            user["username"],
+                            user["display_name"],
+                            user["role"],
+                            "yes" if user["is_active"] else "no",
+                        )
+                        for user in users
+                    ],
+                )
+            )
+            return
+
+        user = _find_cli_user(connection, arguments.username)
+        now = format_utc(utc_now())
+        if command == "set-role":
+            role = validate_role(arguments.role)
+            _ensure_cli_admin_change_safe(connection, user, next_role=role)
+            updated = update_user_profile(
+                connection, int(user["id"]), role=role, now=now
+            )
+            _cli_audit(
+                connection,
+                "role_change",
+                "user",
+                target_id=user["id"],
+                metadata={"previous_role": user["role"], "role": role},
+            )
+            print(f"Updated {user['username']} to role {role}.")
+        elif command in {"activate", "deactivate"}:
+            active = command == "activate"
+            _ensure_cli_admin_change_safe(
+                connection, user, next_active=active
+            )
+            set_user_active(connection, int(user["id"]), active, now)
+            revoked = (
+                0
+                if active
+                else revoke_user_sessions(connection, int(user["id"]), now)
+            )
+            _cli_audit(
+                connection,
+                "account_activation" if active else "account_deactivation",
+                "user",
+                target_id=user["id"],
+                metadata={"sessions_revoked": revoked},
+            )
+            print(
+                f"{'Activated' if active else 'Deactivated'} "
+                f"{user['username']}."
+            )
+        else:
+            password_hash = hash_password(_prompt_password(), config)
+            update_user_password(
+                connection, int(user["id"]), password_hash, now
+            )
+            revoked = revoke_user_sessions(connection, int(user["id"]), now)
+            _cli_audit(
+                connection,
+                "password_reset",
+                "user",
+                target_id=user["id"],
+                metadata={"sessions_revoked": revoked},
+            )
+            print(
+                f"Reset password for {user['username']}; "
+                f"revoked {revoked} session(s)."
+            )
+
+
+def _run_sessions_command(
+    arguments: argparse.Namespace, database_path: str | Path
+) -> None:
+    with closing(open_database(database_path)) as connection:
+        create_authentication_tables(connection)
+        if arguments.sessions_command == "list":
+            user = _find_cli_user(connection, arguments.username)
+            sessions = get_auth_sessions_for_user(
+                connection, int(user["id"]), include_revoked=True
+            )
+            if not sessions:
+                print("No sessions found.")
+                return
+            print(
+                format_table(
+                    [
+                        "ID",
+                        "Created",
+                        "Last Seen",
+                        "Idle Expires",
+                        "Revoked",
+                        "IP",
+                    ],
+                    [
+                        (
+                            session["id"],
+                            session["created_at"],
+                            session["last_seen_at"],
+                            session["idle_expires_at"],
+                            session["revoked_at"] or "-",
+                            session["ip_address"],
+                        )
+                        for session in sessions
+                    ],
+                )
+            )
+            return
+        if arguments.session_id < 1:
+            raise ValueError("session-id must be a positive integer")
+        selected = get_auth_session_by_id(connection, arguments.session_id)
+        if selected is None:
+            raise ValueError(f"Session ID {arguments.session_id} was not found")
+        revoked = revoke_auth_session(
+            connection, arguments.session_id, format_utc(utc_now())
+        )
+        _cli_audit(
+            connection,
+            "session_revocation",
+            "session",
+            target_id=arguments.session_id,
+            metadata={"revoked": revoked},
+        )
+        print(
+            f"Session {arguments.session_id} "
+            f"{'revoked' if revoked else 'was already revoked'}."
+        )
+
+
 def main(
     argv: Sequence[str] | None = None,
     database_path: str | Path = DEFAULT_DATABASE_PATH,
@@ -679,6 +989,10 @@ def main(
             return 0 if _import_log(arguments, database_path) else 1
         elif arguments.command == "imports":
             _show_imports(arguments, database_path)
+        elif arguments.command == "users":
+            _run_users_command(arguments, database_path)
+        elif arguments.command == "sessions":
+            _run_sessions_command(arguments, database_path)
         else:
             return 0 if _show_import_detail(arguments, database_path) else 1
         return 0

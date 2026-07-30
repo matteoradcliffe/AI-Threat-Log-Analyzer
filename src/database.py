@@ -154,6 +154,55 @@ class LogImport(TypedDict):
     errors: NotRequired[list[LogImportErrorRecord]]
 
 
+class UserRecord(TypedDict):
+    """Internal user record; password_hash must never cross an API boundary."""
+
+    id: int
+    username: str
+    normalized_username: str
+    display_name: str
+    password_hash: str
+    role: str
+    is_active: bool
+    failed_login_count: int
+    locked_until: str | None
+    last_login_at: str | None
+    password_changed_at: str
+    created_at: str
+    updated_at: str
+
+
+class AuthSessionRecord(TypedDict):
+    """Stored server-side session metadata."""
+
+    id: int
+    user_id: int
+    token_hash: str
+    csrf_token_hash: str
+    created_at: str
+    last_seen_at: str
+    idle_expires_at: str
+    absolute_expires_at: str
+    revoked_at: str | None
+    ip_address: str
+    user_agent: str
+
+
+class AuditEventRecord(TypedDict):
+    """One security-relevant action with secret-free metadata."""
+
+    id: int
+    actor_user_id: int | None
+    actor_username: str
+    action: str
+    target_type: str
+    target_id: str | None
+    outcome: str
+    ip_address: str
+    metadata: dict[str, object]
+    created_at: str
+
+
 _EVENT_SELECT = """
     SELECT id, timestamp, event_timestamp, username, ip_address, event_type,
            is_invalid_user, raw_message
@@ -1459,3 +1508,553 @@ def get_log_import_errors(
         }
         for row in rows
     ]
+
+
+def create_authentication_tables(connection: sqlite3.Connection) -> None:
+    """Create authentication, server-session, and audit tables safely."""
+    connection.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            normalized_username TEXT NOT NULL UNIQUE,
+            display_name TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL CHECK (role IN ('viewer', 'analyst', 'admin')),
+            is_active INTEGER NOT NULL DEFAULT 1
+                CHECK (is_active IN (0, 1)),
+            failed_login_count INTEGER NOT NULL DEFAULT 0,
+            locked_until TEXT,
+            last_login_at TEXT,
+            password_changed_at TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS auth_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            csrf_token_hash TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            idle_expires_at TEXT NOT NULL,
+            absolute_expires_at TEXT NOT NULL,
+            revoked_at TEXT,
+            ip_address TEXT NOT NULL,
+            user_agent TEXT NOT NULL,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_auth_sessions_user
+        ON auth_sessions(user_id, revoked_at);
+
+        CREATE INDEX IF NOT EXISTS idx_auth_sessions_expiry
+        ON auth_sessions(idle_expires_at, absolute_expires_at);
+
+        CREATE TABLE IF NOT EXISTS audit_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            actor_user_id INTEGER,
+            actor_username TEXT NOT NULL,
+            action TEXT NOT NULL,
+            target_type TEXT NOT NULL,
+            target_id TEXT,
+            outcome TEXT NOT NULL CHECK (outcome IN ('success', 'failure')),
+            ip_address TEXT NOT NULL,
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (actor_user_id) REFERENCES users(id) ON DELETE SET NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_audit_events_created
+        ON audit_events(created_at DESC, id DESC);
+
+        CREATE INDEX IF NOT EXISTS idx_audit_events_actor
+        ON audit_events(actor_username, created_at DESC);
+        """
+    )
+    connection.commit()
+
+
+_USER_SELECT = """
+    SELECT id, username, normalized_username, display_name, password_hash,
+           role, is_active, failed_login_count, locked_until, last_login_at,
+           password_changed_at, created_at, updated_at
+    FROM users
+"""
+
+
+def _user_row_to_dict(row: tuple[object, ...]) -> UserRecord:
+    return {
+        "id": int(row[0]),
+        "username": str(row[1]),
+        "normalized_username": str(row[2]),
+        "display_name": str(row[3]),
+        "password_hash": str(row[4]),
+        "role": str(row[5]),
+        "is_active": bool(row[6]),
+        "failed_login_count": int(row[7]),
+        "locked_until": str(row[8]) if row[8] is not None else None,
+        "last_login_at": str(row[9]) if row[9] is not None else None,
+        "password_changed_at": str(row[10]),
+        "created_at": str(row[11]),
+        "updated_at": str(row[12]),
+    }
+
+
+def insert_user(
+    connection: sqlite3.Connection,
+    *,
+    username: str,
+    normalized_username: str,
+    display_name: str,
+    password_hash: str,
+    role: str,
+    now: str,
+) -> UserRecord:
+    """Insert one user and return its internal record."""
+    cursor = connection.execute(
+        """
+        INSERT INTO users (
+            username, normalized_username, display_name, password_hash, role,
+            password_changed_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            username,
+            normalized_username,
+            display_name,
+            password_hash,
+            role,
+            now,
+            now,
+            now,
+        ),
+    )
+    connection.commit()
+    result = get_user_by_id(connection, int(cursor.lastrowid))
+    if result is None:
+        raise RuntimeError("User storage failed")
+    return result
+
+
+def get_user_by_id(
+    connection: sqlite3.Connection, user_id: int
+) -> UserRecord | None:
+    row = connection.execute(
+        f"{_USER_SELECT} WHERE id = ?",
+        (user_id,),
+    ).fetchone()
+    return _user_row_to_dict(row) if row is not None else None
+
+
+def get_user_by_normalized_username(
+    connection: sqlite3.Connection, normalized_username: str
+) -> UserRecord | None:
+    row = connection.execute(
+        f"{_USER_SELECT} WHERE normalized_username = ?",
+        (normalized_username,),
+    ).fetchone()
+    return _user_row_to_dict(row) if row is not None else None
+
+
+def get_users(
+    connection: sqlite3.Connection,
+    *,
+    search: str | None = None,
+    role: str | None = None,
+    active: bool | None = None,
+    limit: int = 200,
+) -> list[UserRecord]:
+    """Return users using parameterized, composable filters."""
+    clauses: list[str] = []
+    parameters: list[object] = []
+    if search is not None:
+        clauses.append(
+            "(normalized_username LIKE ? ESCAPE '\\' "
+            "OR display_name LIKE ? ESCAPE '\\')"
+        )
+        escaped = (
+            search.casefold().replace("\\", "\\\\").replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        parameters.extend((f"%{escaped}%", f"%{escaped}%"))
+    if role is not None:
+        clauses.append("role = ?")
+        parameters.append(role)
+    if active is not None:
+        clauses.append("is_active = ?")
+        parameters.append(int(active))
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    parameters.append(limit)
+    rows = connection.execute(
+        f"{_USER_SELECT} {where} ORDER BY normalized_username LIMIT ?",
+        parameters,
+    ).fetchall()
+    return [_user_row_to_dict(row) for row in rows]
+
+
+def update_user_profile(
+    connection: sqlite3.Connection,
+    user_id: int,
+    *,
+    display_name: str | None = None,
+    role: str | None = None,
+    now: str,
+) -> UserRecord | None:
+    """Update supported profile fields without dynamic user-supplied SQL."""
+    assignments: list[str] = []
+    parameters: list[object] = []
+    if display_name is not None:
+        assignments.append("display_name = ?")
+        parameters.append(display_name)
+    if role is not None:
+        assignments.append("role = ?")
+        parameters.append(role)
+    if not assignments:
+        return get_user_by_id(connection, user_id)
+    assignments.append("updated_at = ?")
+    parameters.extend((now, user_id))
+    connection.execute(
+        f"UPDATE users SET {', '.join(assignments)} WHERE id = ?",
+        parameters,
+    )
+    connection.commit()
+    return get_user_by_id(connection, user_id)
+
+
+def set_user_active(
+    connection: sqlite3.Connection, user_id: int, active: bool, now: str
+) -> UserRecord | None:
+    connection.execute(
+        "UPDATE users SET is_active = ?, updated_at = ? WHERE id = ?",
+        (int(active), now, user_id),
+    )
+    connection.commit()
+    return get_user_by_id(connection, user_id)
+
+
+def update_user_password(
+    connection: sqlite3.Connection,
+    user_id: int,
+    password_hash: str,
+    now: str,
+) -> None:
+    connection.execute(
+        """
+        UPDATE users
+        SET password_hash = ?, password_changed_at = ?, updated_at = ?,
+            failed_login_count = 0, locked_until = NULL
+        WHERE id = ?
+        """,
+        (password_hash, now, now, user_id),
+    )
+    connection.commit()
+
+
+def record_login_failure(
+    connection: sqlite3.Connection,
+    user_id: int,
+    *,
+    failed_count: int,
+    locked_until: str | None,
+    now: str,
+) -> None:
+    connection.execute(
+        """
+        UPDATE users
+        SET failed_login_count = ?, locked_until = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        (failed_count, locked_until, now, user_id),
+    )
+    connection.commit()
+
+
+def record_login_success(
+    connection: sqlite3.Connection, user_id: int, now: str
+) -> None:
+    connection.execute(
+        """
+        UPDATE users
+        SET failed_login_count = 0, locked_until = NULL, last_login_at = ?,
+            updated_at = ?
+        WHERE id = ?
+        """,
+        (now, now, user_id),
+    )
+    connection.commit()
+
+
+def count_active_admins(connection: sqlite3.Connection) -> int:
+    row = connection.execute(
+        "SELECT COUNT(*) FROM users WHERE role = ? AND is_active = 1",
+        ("admin",),
+    ).fetchone()
+    return int(row[0]) if row else 0
+
+
+_SESSION_SELECT = """
+    SELECT id, user_id, token_hash, csrf_token_hash, created_at, last_seen_at,
+           idle_expires_at, absolute_expires_at, revoked_at, ip_address,
+           user_agent
+    FROM auth_sessions
+"""
+
+
+def _session_row_to_dict(row: tuple[object, ...]) -> AuthSessionRecord:
+    return {
+        "id": int(row[0]),
+        "user_id": int(row[1]),
+        "token_hash": str(row[2]),
+        "csrf_token_hash": str(row[3]),
+        "created_at": str(row[4]),
+        "last_seen_at": str(row[5]),
+        "idle_expires_at": str(row[6]),
+        "absolute_expires_at": str(row[7]),
+        "revoked_at": str(row[8]) if row[8] is not None else None,
+        "ip_address": str(row[9]),
+        "user_agent": str(row[10]),
+    }
+
+
+def insert_auth_session(
+    connection: sqlite3.Connection,
+    *,
+    user_id: int,
+    token_hash: str,
+    csrf_token_hash: str,
+    now: str,
+    idle_expires_at: str,
+    absolute_expires_at: str,
+    ip_address: str,
+    user_agent: str,
+) -> AuthSessionRecord:
+    cursor = connection.execute(
+        """
+        INSERT INTO auth_sessions (
+            user_id, token_hash, csrf_token_hash, created_at, last_seen_at,
+            idle_expires_at, absolute_expires_at, ip_address, user_agent
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            user_id,
+            token_hash,
+            csrf_token_hash,
+            now,
+            now,
+            idle_expires_at,
+            absolute_expires_at,
+            ip_address,
+            user_agent,
+        ),
+    )
+    connection.commit()
+    result = get_auth_session_by_id(connection, int(cursor.lastrowid))
+    if result is None:
+        raise RuntimeError("Session storage failed")
+    return result
+
+
+def get_auth_session_by_id(
+    connection: sqlite3.Connection, session_id: int
+) -> AuthSessionRecord | None:
+    row = connection.execute(
+        f"{_SESSION_SELECT} WHERE id = ?",
+        (session_id,),
+    ).fetchone()
+    return _session_row_to_dict(row) if row is not None else None
+
+
+def get_auth_session_by_token_hash(
+    connection: sqlite3.Connection, token_hash: str
+) -> AuthSessionRecord | None:
+    row = connection.execute(
+        f"{_SESSION_SELECT} WHERE token_hash = ?",
+        (token_hash,),
+    ).fetchone()
+    return _session_row_to_dict(row) if row is not None else None
+
+
+def get_auth_sessions_for_user(
+    connection: sqlite3.Connection,
+    user_id: int,
+    *,
+    include_revoked: bool = False,
+) -> list[AuthSessionRecord]:
+    revoked_clause = "" if include_revoked else "AND revoked_at IS NULL"
+    rows = connection.execute(
+        f"{_SESSION_SELECT} WHERE user_id = ? {revoked_clause} ORDER BY id DESC",
+        (user_id,),
+    ).fetchall()
+    return [_session_row_to_dict(row) for row in rows]
+
+
+def update_session_activity(
+    connection: sqlite3.Connection,
+    session_id: int,
+    *,
+    now: str,
+    idle_expires_at: str,
+) -> None:
+    connection.execute(
+        """
+        UPDATE auth_sessions
+        SET last_seen_at = ?, idle_expires_at = ?
+        WHERE id = ? AND revoked_at IS NULL
+        """,
+        (now, idle_expires_at, session_id),
+    )
+    connection.commit()
+
+
+def update_session_csrf_hash(
+    connection: sqlite3.Connection, session_id: int, csrf_token_hash: str
+) -> None:
+    connection.execute(
+        """
+        UPDATE auth_sessions SET csrf_token_hash = ?
+        WHERE id = ? AND revoked_at IS NULL
+        """,
+        (csrf_token_hash, session_id),
+    )
+    connection.commit()
+
+
+def revoke_auth_session(
+    connection: sqlite3.Connection, session_id: int, now: str
+) -> bool:
+    cursor = connection.execute(
+        """
+        UPDATE auth_sessions SET revoked_at = ?
+        WHERE id = ? AND revoked_at IS NULL
+        """,
+        (now, session_id),
+    )
+    connection.commit()
+    return cursor.rowcount > 0
+
+
+def revoke_user_sessions(
+    connection: sqlite3.Connection,
+    user_id: int,
+    now: str,
+    *,
+    except_session_id: int | None = None,
+) -> int:
+    if except_session_id is None:
+        cursor = connection.execute(
+            """
+            UPDATE auth_sessions SET revoked_at = ?
+            WHERE user_id = ? AND revoked_at IS NULL
+            """,
+            (now, user_id),
+        )
+    else:
+        cursor = connection.execute(
+            """
+            UPDATE auth_sessions SET revoked_at = ?
+            WHERE user_id = ? AND id <> ? AND revoked_at IS NULL
+            """,
+            (now, user_id, except_session_id),
+        )
+    connection.commit()
+    return cursor.rowcount
+
+
+def insert_audit_event(
+    connection: sqlite3.Connection,
+    *,
+    actor_user_id: int | None,
+    actor_username: str,
+    action: str,
+    target_type: str,
+    target_id: str | None,
+    outcome: str,
+    ip_address: str,
+    metadata: Mapping[str, object] | None,
+    now: str,
+) -> int:
+    """Store one explicitly secret-free audit event."""
+    cursor = connection.execute(
+        """
+        INSERT INTO audit_events (
+            actor_user_id, actor_username, action, target_type, target_id,
+            outcome, ip_address, metadata_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            actor_user_id,
+            actor_username,
+            action,
+            target_type,
+            target_id,
+            outcome,
+            ip_address,
+            json.dumps(dict(metadata or {}), sort_keys=True),
+            now,
+        ),
+    )
+    connection.commit()
+    return int(cursor.lastrowid)
+
+
+_AUDIT_SELECT = """
+    SELECT id, actor_user_id, actor_username, action, target_type, target_id,
+           outcome, ip_address, metadata_json, created_at
+    FROM audit_events
+"""
+
+
+def _audit_row_to_dict(row: tuple[object, ...]) -> AuditEventRecord:
+    metadata = json.loads(str(row[8]))
+    return {
+        "id": int(row[0]),
+        "actor_user_id": int(row[1]) if row[1] is not None else None,
+        "actor_username": str(row[2]),
+        "action": str(row[3]),
+        "target_type": str(row[4]),
+        "target_id": str(row[5]) if row[5] is not None else None,
+        "outcome": str(row[6]),
+        "ip_address": str(row[7]),
+        "metadata": metadata if isinstance(metadata, dict) else {},
+        "created_at": str(row[9]),
+    }
+
+
+def get_audit_event(
+    connection: sqlite3.Connection, audit_id: int
+) -> AuditEventRecord | None:
+    row = connection.execute(
+        f"{_AUDIT_SELECT} WHERE id = ?",
+        (audit_id,),
+    ).fetchone()
+    return _audit_row_to_dict(row) if row is not None else None
+
+
+def get_audit_events(
+    connection: sqlite3.Connection,
+    *,
+    actor: str | None = None,
+    action: str | None = None,
+    outcome: str | None = None,
+    limit: int = 100,
+) -> list[AuditEventRecord]:
+    clauses: list[str] = []
+    parameters: list[object] = []
+    if actor is not None:
+        clauses.append("actor_username = ?")
+        parameters.append(actor)
+    if action is not None:
+        clauses.append("action = ?")
+        parameters.append(action)
+    if outcome is not None:
+        clauses.append("outcome = ?")
+        parameters.append(outcome)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    parameters.append(limit)
+    rows = connection.execute(
+        f"{_AUDIT_SELECT} {where} ORDER BY id DESC LIMIT ?",
+        parameters,
+    ).fetchall()
+    return [_audit_row_to_dict(row) for row in rows]

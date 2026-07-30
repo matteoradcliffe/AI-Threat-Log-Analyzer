@@ -5,6 +5,7 @@ import { SeverityBadge } from "./SeverityBadge";
 
 interface AlertDetailsDialogProps {
   alert: Alert;
+  canGenerate: boolean;
   onClose: () => void;
   onGenerateSummary: (alert: Alert, useAi: boolean) => Promise<Alert>;
   onGenerateEnrichment: (alert: Alert, useAi: boolean) => Promise<Alert>;
@@ -23,6 +24,7 @@ function safeSourceUrl(value: string): string | null {
 
 export function AlertDetailsDialog({
   alert: initialAlert,
+  canGenerate,
   onClose,
   onGenerateSummary,
   onGenerateEnrichment
@@ -204,7 +206,7 @@ export function AlertDetailsDialog({
                 {actionError}
               </div>
             )}
-            <div className="summary-actions">
+            {canGenerate && <div className="summary-actions">
               <button
                 className="secondary-button"
                 type="button"
@@ -225,7 +227,7 @@ export function AlertDetailsDialog({
                   ? "Contacting AI provider…"
                   : "Generate AI summary"}
               </button>
-            </div>
+            </div>}
           </div>
 
           <div className="summary-panel enrichment-panel">
@@ -328,7 +330,7 @@ export function AlertDetailsDialog({
               </p>
             )}
 
-            <div className="summary-actions">
+            {canGenerate && <div className="summary-actions">
               <button
                 className="secondary-button"
                 type="button"
@@ -349,7 +351,7 @@ export function AlertDetailsDialog({
                   ? "Contacting AI provider..."
                   : "Generate AI enrichment"}
               </button>
-            </div>
+            </div>}
           </div>
         </div>
       </section>

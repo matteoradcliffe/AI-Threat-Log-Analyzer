@@ -1,4 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
+import { hasAdminCredentials, login } from "./helpers";
+
+test.skip(!hasAdminCredentials, "Set runtime E2E Admin credentials.");
 
 function observePageErrors(page: Page) {
   const errors: string[] = [];
@@ -19,7 +22,11 @@ test("direct routes and responsive layouts remain usable", async ({ page }) => {
   ] as const;
 
   for (const [path, heading, navigation] of routes) {
-    await page.goto(path);
+    if (path === "/") {
+      await login(page);
+    } else {
+      await page.goto(path);
+    }
     await expect(page.getByRole("heading", { name: heading, level: 1 }))
       .toBeVisible();
     await expect(page.getByRole("button", { name: navigation }))
@@ -45,11 +52,11 @@ test("direct routes and responsive layouts remain usable", async ({ page }) => {
 });
 
 test("invalid filters, missing records, and missing AI configuration are safe", async ({
-  page,
-  request
+  page
 }) => {
   const pageErrors = observePageErrors(page);
-  const missing = await request.get("/api/alerts/999999999");
+  await login(page);
+  const missing = await page.request.get("/api/alerts/999999999");
   expect(missing.status()).toBe(404);
   expect(await missing.json()).toEqual({
     success: false,
@@ -64,7 +71,7 @@ test("invalid filters, missing records, and missing AI configuration are safe", 
     page.getByText("Limit must be a whole number between 1 and 1000.")
   ).toBeVisible();
 
-  const alertsResponse = await request.get("/api/alerts?limit=1");
+  const alertsResponse = await page.request.get("/api/alerts?limit=1");
   const alerts = (await alertsResponse.json()).data;
   test.skip(alerts.length === 0, "An alert is required after the import journey.");
   await page.goto("/alerts");

@@ -4,8 +4,62 @@ import type {
   AlertSummary,
   AuthEvent,
   DashboardStats,
-  LogImport
+  LogImport,
+  CurrentUser,
+  AuthSession,
+  AuditEvent
 } from "../types";
+
+export const currentUserFixture: CurrentUser = {
+  id: 1,
+  username: "admin",
+  display_name: "Administrator",
+  role: "admin",
+  is_active: true,
+  last_login_at: "2026-07-29T15:00:00Z",
+  created_at: "2026-07-29T14:00:00Z",
+  updated_at: "2026-07-29T15:00:00Z",
+  permissions: [
+    "view_dashboard",
+    "view_events",
+    "view_alerts",
+    "view_imports",
+    "manage_own_account",
+    "upload_logs",
+    "run_detections",
+    "generate_summaries",
+    "generate_enrichments",
+    "manage_users",
+    "manage_all_sessions",
+    "view_audit_logs"
+  ]
+};
+
+export const sessionFixture: AuthSession = {
+  id: 4,
+  user_id: 1,
+  created_at: "2026-07-29T15:00:00Z",
+  last_seen_at: "2026-07-29T15:05:00Z",
+  idle_expires_at: "2026-07-29T15:35:00Z",
+  absolute_expires_at: "2026-07-30T03:00:00Z",
+  revoked_at: null,
+  ip_address: "127.0.0.1",
+  user_agent: "Test browser",
+  is_current: true
+};
+
+export const auditFixture: AuditEvent = {
+  id: 8,
+  actor_user_id: 1,
+  actor_username: "admin",
+  action: "login_success",
+  target_type: "session",
+  target_id: "4",
+  outcome: "success",
+  ip_address: "127.0.0.1",
+  metadata: {},
+  created_at: "2026-07-29T15:00:00Z"
+};
 
 export const summaryFixture: AlertSummary = {
   id: 4,

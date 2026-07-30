@@ -1,4 +1,51 @@
-export type PageName = "dashboard" | "alerts" | "events" | "imports";
+export type PageName =
+  | "dashboard"
+  | "alerts"
+  | "events"
+  | "imports"
+  | "account"
+  | "users"
+  | "audit";
+
+export type UserRole = "viewer" | "analyst" | "admin";
+
+export interface CurrentUser {
+  id: number;
+  username: string;
+  display_name: string;
+  role: UserRole;
+  is_active: boolean;
+  last_login_at: string | null;
+  created_at: string;
+  updated_at: string;
+  permissions: string[];
+}
+
+export interface AuthSession {
+  id: number;
+  user_id: number;
+  created_at: string;
+  last_seen_at: string;
+  idle_expires_at: string;
+  absolute_expires_at: string;
+  revoked_at: string | null;
+  ip_address: string;
+  user_agent: string;
+  is_current: boolean;
+}
+
+export interface AuditEvent {
+  id: number;
+  actor_user_id: number | null;
+  actor_username: string;
+  action: string;
+  target_type: string;
+  target_id: string | null;
+  outcome: "success" | "failure";
+  ip_address: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
+}
 
 export interface ApiSuccess<T> {
   success: true;

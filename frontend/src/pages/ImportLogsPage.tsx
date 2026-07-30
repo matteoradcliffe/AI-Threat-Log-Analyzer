@@ -25,6 +25,7 @@ const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 
 interface ImportLogsPageProps {
   refreshToken: number;
+  canUpload: boolean;
   onImported: () => void;
   onNavigate: (page: PageName) => void;
   onNotify: (notification: NotificationMessage) => void;
@@ -48,6 +49,7 @@ function formatBytes(value: number): string {
 
 export function ImportLogsPage({
   refreshToken,
+  canUpload,
   onImported,
   onNavigate,
   onNotify
@@ -156,7 +158,7 @@ export function ImportLogsPage({
         <span className="result-count">.log and .txt · 10 MB maximum</span>
       </div>
 
-      <div className="import-layout">
+      {canUpload ? <div className="import-layout">
         <article className="import-card">
           <div
             className={`drop-zone ${dragActive ? "drag-active" : ""}`}
@@ -272,7 +274,12 @@ export function ImportLogsPage({
             </p>
           )}
         </article>
-      </div>
+      </div> : (
+        <div className="inline-notice">
+          Your Viewer role can inspect import history, but only Analysts and
+          Admins can upload logs.
+        </div>
+      )}
 
       <article className="table-card import-history">
         <div className="section-heading compact">
