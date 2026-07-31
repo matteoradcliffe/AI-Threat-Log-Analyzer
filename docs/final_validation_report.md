@@ -76,9 +76,12 @@ the Version 1.0 feature boundary and are not Milestone 15.
 The 2026-07-31 audit repeated all 136 backend tests, all 33 frontend tests, the
 production build, compilation/dependency checks, npm audit, a real combined-
 startup/auth-bootstrap smoke test, and all Playwright projects (34 passed; 2
-duplicate clean-install checks intentionally skipped). It also inspected every
-remote head, commit, PR ref, tag, and local reflog: no pushed experimental
-commit exists outside `main`.
+duplicate clean-install checks intentionally skipped). At the time of that
+audit, it also inspected every remote head, commit, PR ref, tag, and local
+reflog and found no pushed experimental commit outside `main`. A post-v1
+feature lab was subsequently pushed to `origin/codex/post-v1-feature-lab`; it
+remains intentionally separate from `main` and is not part of the Version 1.0
+validation boundary.
 
 ## Browser and role validation
 
