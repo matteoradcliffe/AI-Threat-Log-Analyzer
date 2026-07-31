@@ -88,20 +88,20 @@ python -m venv .venv
 # Linux/macOS: source .venv/bin/activate
 # PowerShell: .venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-python src/cli.py users create --username admin \
-  --display-name "Administrator" --role admin
-python src/api.py
-```
-
-In a second terminal, stay at the repository root and run:
-
-```bash
 npm run install:frontend
+python src/cli.py users create --username admin --display-name "Administrator" --role admin
 npm run dev
 ```
 
-Open `http://localhost:5173`. Set `FRONTEND_ORIGIN` to that exact origin when
-the browser calls Flask directly. Wildcard credentialed CORS is rejected.
+`npm run dev` is the single development startup command. It starts the Flask
+API on `http://127.0.0.1:5000`, waits for its health check, and then starts the
+React/Vite application on `http://localhost:5173`. Vite proxies `/api` to
+Flask, so local development does not require a separate CORS setting. If a
+healthy API is already listening on port 5000, the command reuses it. Press
+Ctrl+C once to stop both services started by the command.
+
+Use `npm run dev:frontend` only when intentionally running the frontend by
+itself against a separately managed API.
 
 ## Roles
 
