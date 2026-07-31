@@ -86,26 +86,44 @@ is ignored by Git.
 
 Requirements: Python 3.11+ and Node.js 22+.
 
-```bash
-python -m venv .venv
-# Linux/macOS: source .venv/bin/activate
-# PowerShell: .venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
-python src/cli.py users create --username admin \
-  --display-name "Administrator" --role admin
-python src/api.py
+### First-time setup on Windows
+
+Run these commands from the repository root:
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+npm.cmd --prefix frontend ci
+.\.venv\Scripts\python.exe src\cli.py users create `
+  --username admin --display-name "Administrator" --role admin
 ```
 
-In a second terminal:
+The final command securely prompts for the Admin password twice. Run it only
+when creating the first account; there are no default credentials.
 
-```bash
-cd frontend
-npm ci
+For Linux or macOS, use `.venv/bin/python` instead of
+`.\.venv\Scripts\python.exe` and `npm` instead of `npm.cmd`.
+
+### Normal startup
+
+After the one-time setup, one command starts both Flask and Vite:
+
+```powershell
 npm run dev
 ```
 
-Open `http://localhost:5173`. Set `FRONTEND_ORIGIN` to that exact origin when
-the browser calls Flask directly. Wildcard credentialed CORS is rejected.
+Run it from the repository root—not from `frontend`—then open
+`http://127.0.0.1:5173`. Press `Ctrl+C` once to stop both services. If
+PowerShell blocks `npm.ps1`, use `npm.cmd run dev`.
+
+The launcher uses Vite's same-origin `/api` proxy, so Flask and the browser
+share one hostname and CSRF cookies work without manual `FRONTEND_ORIGIN`
+configuration. If port 5000 or 5173 is already occupied, stop the old Flask or
+Vite terminal before starting again.
+
+Advanced users may still run the services separately. In that case, the
+frontend hostname, `FRONTEND_ORIGIN`, and API hostname must match exactly;
+mixing `localhost` and `127.0.0.1` creates a cross-site cookie boundary.
 
 ## Roles
 

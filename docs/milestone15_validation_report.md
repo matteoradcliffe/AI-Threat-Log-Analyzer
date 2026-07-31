@@ -16,6 +16,7 @@ Baseline: tagged Version 1.0 on `main`
 - Single-alert and bulk triage
 - Queue filters, unassigned counts, and dashboard status metrics
 - Filtered CSV/JSON export with spreadsheet-formula protection
+- One-command local startup with a same-origin Vite development proxy
 - Permission checks and secret-free audit events for every mutation/export
 - Backward-compatible SQLite column/table migrations
 - Smaller Alpine backend image and removal of unused vulnerable Nginx modules
@@ -27,6 +28,7 @@ Baseline: tagged Version 1.0 on `main`
 | Backend unittest suite | 144 passed |
 | Frontend Vitest suite | 36 passed |
 | TypeScript/Vite production build | Passed |
+| Combined local launcher and same-origin proxy smoke | Frontend 200, API healthy, CSRF handshake valid |
 | Clean-stack Playwright matrix | 37 passed across Chromium, Firefox, and WebKit; 2 duplicate clean-install checks intentionally skipped |
 | Final triage smoke after container hardening | 3 passed across Chromium, Firefox, and WebKit |
 | Python compile/import check | Passed |

@@ -88,14 +88,19 @@ retries. Safe `CREATE TABLE IF NOT EXISTS` migrations preserve prior data.
 
 ## Runtime topology
 
-Local development runs Vite and Flask separately; Flask-CORS permits only one
-explicit configured origin with credentials. Docker uses an unprivileged Nginx
-container for the React bundle and same-origin `/api/` proxy, plus an
-unprivileged single-worker threaded Gunicorn container. Only loopback host ports
-are published. SQLite is mounted in a named volume.
+The root development launcher starts Vite and Flask as sibling processes. Vite
+provides a same-origin `/api/` proxy, so the browser receives session and CSRF
+cookies from the same hostname used for the UI. Flask-CORS remains available
+only for advanced split-process development and permits one explicit configured
+origin with credentials.
 
-Same-origin proxying means cookies and CSRF work without Docker CORS. Nginx
-forwards client/protocol headers, but the included stack does not terminate TLS.
+Docker uses an unprivileged Nginx container for the React bundle and same-origin
+`/api/` proxy, plus an unprivileged single-worker threaded Gunicorn container.
+Only loopback host ports are published. SQLite is mounted in a named volume.
+
+Same-origin proxying means cookies and CSRF work without development or Docker
+CORS. Nginx forwards client/protocol headers, but the included stack does not
+terminate TLS.
 
 ## Audit and secret boundary
 

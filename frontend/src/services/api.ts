@@ -20,10 +20,7 @@ import type {
 } from "../types";
 
 const configuredBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim();
-const API_BASE_URL = (configuredBaseUrl || "http://127.0.0.1:5000").replace(
-  /\/$/,
-  ""
-);
+const API_BASE_URL = (configuredBaseUrl || "").replace(/\/$/, "");
 
 export class ApiRequestError extends Error {
   status?: number;

@@ -67,6 +67,9 @@ describe("centralized authenticated API service", () => {
     await runDetections();
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/auth/csrf");
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/auth/login");
+    expect(fetchMock.mock.calls[2][0]).toBe("/api/detections/run");
     for (const [, options] of fetchMock.mock.calls) {
       expect(options.credentials).toBe("include");
     }

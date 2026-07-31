@@ -24,7 +24,7 @@ completed functionality is not listed as future work.
 
 | Milestone | Delivered scope | Status |
 |---:|---|---|
-| 15 | Add alert status/disposition, Analyst assignment, immutable notes, single/bulk triage, queue metrics and filters, CSV/JSON export, audit coverage, compatibility migrations, and a vulnerability-free minimal backend image | Complete on `codex/post-v1-feature-lab` |
+| 15 | Add alert status/disposition, Analyst assignment, immutable notes, single/bulk triage, queue metrics and filters, CSV/JSON export, audit coverage, compatibility migrations, hardened minimal images, and one-command local startup | Complete on `codex/post-v1-feature-lab` |
 
 ## Implemented end-to-end flow
 
