@@ -20,6 +20,14 @@ completed functionality is not listed as future work.
 | 13 | Stabilize, cross-browser test, and document the release candidate | Complete |
 | 14 | Add authentication, RBAC, secure sessions, CSRF, user management, and audit logging | Complete |
 
+## Post-1.0 maintenance
+
+After the annotated `v1.0.0` release, `main` received two startup-only
+maintenance changes: root npm command aliases and a combined `npm run dev`
+supervisor with a same-origin Vite API proxy. Documentation was synchronized
+after a remote-history and regression audit. These changes do not add a feature
+milestone and are not Milestone 15.
+
 ## Implemented end-to-end flow
 
 1. A manually created account signs in through a CSRF-protected login flow.

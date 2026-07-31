@@ -15,7 +15,8 @@ environment-configured LLM can only explain evidence that already exists.
   timestamps, raw evidence, safe migrations, and duplicate prevention.
 - SSH brute-force, password-spraying, successful-login-after-failures, and
   invalid-user-enumeration rules with configurable windows.
-- Combined event and alert filters in the CLI, API, and browser.
+- Event and alert search across the CLI, API, and browser. API/browser filters
+  can be combined; the CLI accepts one primary event or alert filter per run.
 - UTF-8 `.log`/`.txt` upload validation, rejected-line reasons, import history,
   optional post-import detection, and no retained uploaded file bytes.
 - Deterministic local summaries and optional evidence-constrained AI summaries.
@@ -74,14 +75,15 @@ credentials and normal plaintext password arguments are not accepted. Open
 `http://127.0.0.1:8080` and sign in. The public health endpoint is
 `http://127.0.0.1:5000/api/health`.
 
-SQLite lives in `ai-threat-log-analyzer-data`. Container replacement and
+SQLite lives in the default `ai-threat-log-analyzer-data` volume (override it
+with `DATA_VOLUME_NAME`). Container replacement and
 `docker compose down` preserve it; `docker compose down -v` permanently removes
 it. Copy `.env.docker.example` to `.env` for persistent configuration. `.env`
 is ignored by Git.
 
 ## Local development
 
-Requirements: Python 3.11+ and Node.js 22+.
+Requirements: Python 3.11+ and Node.js 22.12+.
 
 ```bash
 python -m venv .venv
@@ -98,10 +100,18 @@ API on `http://127.0.0.1:5000`, waits for its health check, and then starts the
 React/Vite application on `http://localhost:5173`. Vite proxies `/api` to
 Flask, so local development does not require a separate CORS setting. If a
 healthy API is already listening on port 5000, the command reuses it. Press
-Ctrl+C once to stop both services started by the command.
+Ctrl+C once to stop Vite and any Flask process that this command started. An
+API that was already running and merely reused is left running.
 
 Use `npm run dev:frontend` only when intentionally running the frontend by
 itself against a separately managed API.
+
+The host database (`data/threat_log.db`) is machine-local and Git-ignored. Its
+users, password hashes, sessions, alerts, and investigations do not travel with
+Git branches or pulls. Docker's named-volume database is separate from this
+host file. Create an initial Admin once for every new database/computer. When
+`npm run dev` reports that it is reusing port 5000, login uses that existing
+API's database rather than automatically switching to the host database.
 
 ## Roles
 
@@ -229,7 +239,11 @@ Admin:
 Event filters are `ip`, `username`, `event_type`, `start_time`, `end_time`, and
 `limit`. Alert filters are `severity`, `alert_type`, `source_ip`, `start_time`,
 `end_time`, and `limit`. Audit filters are `actor`, `action`, `outcome`, and
-`limit`.
+`limit`. Import-list filters are `status` and `limit`; user-list filters are
+`search`, `role`, `active`, and `limit`; knowledge search uses `q` and `top_k`.
+Summary and enrichment POST bodies accept `{"use_ai": true}` to explicitly
+request configured AI generation; local deterministic generation is the
+default.
 
 All non-public routes require the HttpOnly cookie. Every state-changing request
 also requires the session-bound `X-CSRF-Token`. The React service keeps CSRF
@@ -245,7 +259,7 @@ The app reads environment variables; it does not load `.env` itself.
 | `DATABASE_PATH` | `data/threat_log.db` | SQLite path |
 | `FLASK_HOST` / `FLASK_PORT` | `127.0.0.1` / `5000` | development server |
 | `FLASK_DEBUG` | `false` | never enabled by default |
-| `FRONTEND_ORIGIN` | unset | one exact direct-development CORS origin |
+| `FRONTEND_ORIGIN` | derived by `npm run dev`; otherwise unset | one exact direct-development CORS origin |
 | `MAX_UPLOAD_SIZE_MB` | `10` | upload bound, 1–63 MiB |
 | `MIN_PASSWORD_LENGTH` / `MAX_PASSWORD_LENGTH` | `12` / `256` | password bounds |
 | `LOGIN_MAX_ATTEMPTS` | `5` | failures before lockout |
@@ -256,7 +270,8 @@ The app reads environment variables; it does not load `.env` itself.
 | `COOKIE_SECURE` | `false` | set `true` behind HTTPS |
 | `COOKIE_SAMESITE` | `Lax` | `Lax`, `Strict`, or `None`; None requires Secure |
 | `AI_PROVIDER` / `AI_MODEL` / `AI_API_KEY` | unset | optional AI explanation |
-| `BACKEND_PORT` / `FRONTEND_PORT` | `5000` / `8080` | Docker loopback ports |
+| `FRONTEND_PORT` | `5173` local / `8080` Docker | Vite or Docker frontend host port |
+| `BACKEND_PORT` | `5000` | Docker backend loopback port (`FLASK_PORT` controls local Flask) |
 | `DATA_VOLUME_NAME` | `ai-threat-log-analyzer-data` | durable Docker volume |
 
 Invalid bounds, booleans, cookie names, SameSite values, wildcard CORS, and
@@ -285,6 +300,9 @@ Authentication does not replace TLS: enable `COOKIE_SECURE` and terminate TLS
 before non-loopback use. SQLite and one Gunicorn worker do not provide
 multi-instance production scalability. There is no automated blocking,
 remediation, live collection, OAuth, public registration, or password recovery.
+The browser's upload precheck is capped at the default 10 MiB; lowering
+`MAX_UPLOAD_SIZE_MB` is enforced by Flask, while raising it does not currently
+raise the browser-side cap.
 
 ## Knowledge attribution
 
@@ -300,10 +318,9 @@ python -m unittest discover -s tests -v
 python -m compileall src tests
 python -m pip check
 
-cd frontend
-npm test -- --run
+npm test
 npm run build
-npm audit
+npm run audit:frontend
 
 # Against an isolated running stack and runtime-only Admin
 E2E_BASE_URL=http://127.0.0.1:8080 \
@@ -312,7 +329,8 @@ npm run test:e2e
 ```
 
 External AI calls are mocked and backend tests use temporary databases.
-Version 1.0 verification on 2026-07-29 recorded 136 backend tests, 33 frontend
+Version 1.0 verification completed on 2026-07-30 and was repeated on 2026-07-31:
+136 backend tests, 33 frontend
 tests, and 34 Playwright journeys across Chromium, Firefox, and WebKit, with two
 duplicate clean-install checks intentionally skipped. See
 [docs/testing.md](docs/testing.md) and

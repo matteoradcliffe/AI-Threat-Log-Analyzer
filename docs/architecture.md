@@ -4,7 +4,8 @@
 
 ```text
 Untrusted browser input
-  -> exact-origin CORS (development only)
+  -> same-origin Vite/Nginx API proxy (normal local/Docker topology), or
+     exact-origin CORS (only for an intentionally separate browser origin)
   -> pre-login CSRF
   -> local account + scrypt verification + lockout
   -> opaque HttpOnly cookie
@@ -45,9 +46,10 @@ change/reset, deactivation, and explicit revocation invalidate records. Only
 safe identity/session fields reach clients.
 
 `ROLE_PERMISSIONS` maps Viewer, Analyst, and Admin to named capabilities.
-Decorators attach one capability to every Flask route; `before_request`
-inventories the view, resolves the session, enforces the permission, and checks
-CSRF. A regression test fails if a non-public route lacks protection.
+Decorators attach one capability to every non-public Flask route; public routes
+are explicitly marked. `before_request` inventories the view, resolves the
+session, enforces the permission, and checks CSRF. A regression test fails if a
+route lacks an explicit public/protected classification.
 
 ## Layers
 
@@ -62,6 +64,9 @@ CSRF. A regression test fails if a non-public route lacks protection.
 - `api.py`: strict HTTP validation, authorization metadata, JSON envelopes,
   cookie handling, orchestration, and auditing
 - `cli.py`: investigation plus interactive local user/session administration
+- root `package.json` and `scripts/dev.mjs`: one-command local process
+  supervision, Python dependency probing, Flask health wait/reuse, and cleanup
+- `frontend/vite.config.ts`: same-origin local `/api` proxy to Flask
 - `frontend/src/services/api.ts`: sole browser request layer, credentials,
   in-memory CSRF, global 401, distinct 403
 - React pages/components: protected presentation and role-aware controls
@@ -86,11 +91,19 @@ retries. Safe `CREATE TABLE IF NOT EXISTS` migrations preserve prior data.
 
 ## Runtime topology
 
-Local development runs Vite and Flask separately; Flask-CORS permits only one
-explicit configured origin with credentials. Docker uses an unprivileged Nginx
-container for the React bundle and same-origin `/api/` proxy, plus an
-unprivileged single-worker threaded Gunicorn container. Only loopback host ports
-are published. SQLite is mounted in a named volume.
+For local development, root `npm run dev` starts Flask when needed, waits for
+its public health endpoint, then starts Vite. The browser calls Vite on
+`localhost:5173`; Vite proxies `/api` to Flask on loopback, preserving a
+same-origin browser boundary. A healthy API already on the configured Flask
+port is reused and is not owned or stopped by the supervisor. Flask-CORS permits
+only one explicit configured credentialed origin when an intentionally separate
+frontend calls Flask directly.
+
+Docker uses an unprivileged Nginx container for the React bundle and same-origin
+`/api/` proxy, plus an unprivileged single-worker threaded Gunicorn container.
+Only loopback host ports are published. SQLite is mounted in a named volume.
+The host `data/threat_log.db` and Docker volume are independent, Git-ignored
+stores; accounts and sessions never synchronize through Git.
 
 Same-origin proxying means cookies and CSRF work without Docker CORS. Nginx
 forwards client/protocol headers, but the included stack does not terminate TLS.
@@ -98,9 +111,11 @@ forwards client/protocol headers, but the included stack does not terminate TLS.
 ## Audit and secret boundary
 
 Successful/failed login, lockout, logout, password/session/user administration,
-imports, detections, summaries, enrichments, and knowledge ingestion are
-audited. Metadata keys containing password, hash, token, CSRF, cookie,
-authorization, or API-key terms are removed; values are type/length bounded.
+and protected API/UI mutations for imports, detections, summaries, enrichments,
+and knowledge ingestion are audited. Corresponding investigation CLI mutations
+do not all create audit records. Metadata keys containing password, hash, token,
+CSRF, cookie, authorization, or API-key terms are removed; values are
+type/length bounded.
 Uploaded file contents and raw credentials are never audit metadata.
 
 AI keys come only from environment variables. AI code receives a copy of

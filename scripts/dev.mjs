@@ -44,7 +44,7 @@ function pythonCommand() {
   candidates.push("python");
   for (const candidate of [...new Set(candidates.filter(Boolean))]) {
     if (candidate !== "python" && !existsSync(candidate)) continue;
-    const probe = spawnSync(candidate, ["-c", "import flask"], {
+    const probe = spawnSync(candidate, ["-c", "import flask, flask_cors"], {
       stdio: "ignore",
       windowsHide: true
     });

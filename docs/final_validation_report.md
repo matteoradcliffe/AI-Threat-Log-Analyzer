@@ -1,8 +1,11 @@
 # Version 1.0 / Milestone 14 validation report
 
-Date: 2026-07-29
+Release date: 2026-07-30
+
+Post-release audit: 2026-07-31
 
 Implementation branch: `codex/milestone-14-auth-rbac`
+Annotated release tag: `v1.0.0` at `e050c22`
 
 ## Release scope
 
@@ -51,6 +54,8 @@ were used.
   finished; readiness is now explicit.
 - Admin navigation overflowed at narrow mobile widths; the navigation bar now
   scrolls internally without document overflow.
+- A long authenticated display name could still overflow the mobile header;
+  the final tagged fix stacks the header actions and safely truncates the name.
 - Overlapping unfiltered/filtered alert requests could let a stale response
   overwrite the newest filters; a request serial discards stale completions.
 - Admin session/password dialogs lacked complete keyboard handling; Escape,
@@ -60,6 +65,20 @@ were used.
 - Browser selectors ambiguous between navigation/action labels were tightened.
 
 Each behavior has regression coverage.
+
+## Post-release startup maintenance
+
+After `v1.0.0`, `main` added root npm aliases and the combined `npm run dev`
+supervisor. It starts or reuses Flask, waits for API health, launches Vite, and
+uses a same-origin local `/api` proxy. These maintenance commits do not change
+the Version 1.0 feature boundary and are not Milestone 15.
+
+The 2026-07-31 audit repeated all 136 backend tests, all 33 frontend tests, the
+production build, compilation/dependency checks, npm audit, a real combined-
+startup/auth-bootstrap smoke test, and all Playwright projects (34 passed; 2
+duplicate clean-install checks intentionally skipped). It also inspected every
+remote head, commit, PR ref, tag, and local reflog: no pushed experimental
+commit exists outside `main`.
 
 ## Browser and role validation
 
@@ -103,6 +122,7 @@ autonomous remediation.
 
 ## Release conclusion
 
-Milestone 14 and Version 1.0 are complete once the documented commit is pushed,
-merged to `main`, critical checks pass on `main`, and annotated tag `v1.0.0` is
-pushed. The repository must then remain clean with no further feature milestone.
+Milestone 14 was fast-forwarded to `main`, critical checks passed on `main`, and
+the annotated `v1.0.0` tag was pushed at `e050c22`. Version 1.0 is complete.
+Later startup/documentation maintenance remains on `main`; no further feature
+milestone has been started.
