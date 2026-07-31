@@ -103,6 +103,11 @@ healthy API is already listening on port 5000, the command reuses it. Press
 Ctrl+C once to stop Vite and any Flask process that this command started. An
 API that was already running and merely reused is left running.
 
+On Windows PowerShell, if `npm` is blocked because `npm.ps1` scripts are
+disabled, use `npm.cmd run install:frontend` during setup and
+`npm.cmd run dev` for normal startup. These commands run the same npm program
+without changing the project's behavior or your system execution policy.
+
 Use `npm run dev:frontend` only when intentionally running the frontend by
 itself against a separately managed API.
 
