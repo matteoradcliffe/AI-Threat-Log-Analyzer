@@ -93,11 +93,10 @@ python src/cli.py users create --username admin \
 python src/api.py
 ```
 
-In a second terminal:
+In a second terminal, stay at the repository root and run:
 
 ```bash
-cd frontend
-npm ci
+npm run install:frontend
 npm run dev
 ```
 
