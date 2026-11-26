@@ -9,6 +9,26 @@ AI is optional. Rule-based detectors alone decide whether alerts exist and
 assign severity. Local summaries and cited local enrichment work offline; an
 environment-configured LLM can only explain evidence that already exists.
 
+![Security overview showing normalized SSH events and six detected threats](docs/screenshots/dashboard-overview.png)
+
+## Portfolio demo
+
+The dashboard above is running the bundled synthetic SSH sample through the
+real Docker stack. It produced 18 normalized events and six alerts across all
+four detection rules—no mocked UI data. See the
+[60–90 second demo walkthrough](docs/demo-walkthrough.md) for a concise
+interview-ready presentation, or
+[watch the captioned product tour](docs/demo/ai-threat-log-analyzer-demo.webm).
+
+<details>
+<summary>See the alert queue and investigation view</summary>
+
+![Alert investigation queue with six security findings](docs/screenshots/alerts-workspace.png)
+
+![Critical alert detail with rule evidence and local analyst summary](docs/screenshots/alert-investigation.png)
+
+</details>
+
 ## Version 1.0 features
 
 - Accepted/failed OpenSSH password parsing, invalid-user structure, normalized
@@ -33,16 +53,23 @@ environment-configured LLM can only explain evidence that already exists.
 
 ## Architecture
 
-```text
-Browser -> HttpOnly session cookie -> Flask auth / RBAC / CSRF
-                                          |
-SSH bytes -> validation -> parser -> SQLite events -> deterministic rules
-                                                     -> SQLite alerts
-                                                          |
-              CLI / protected API / React dashboard <-----+
-                           |                    |
-                 local or optional AI       FTS5 retrieval
-                       summary              + cited enrichment
+```mermaid
+flowchart LR
+    L[Linux OpenSSH log] --> V[Upload validation and import audit]
+    V --> P[Parser and timestamp normalization]
+    P --> E[(SQLite authentication events)]
+    E --> D[Deterministic detection engine]
+    D --> A[(SQLite security alerts)]
+    A --> X[Local or optional AI explanation]
+    A --> R[FTS5 knowledge retrieval]
+    R --> G[Cited MITRE / CISA / NIST enrichment]
+    A --> API[Protected Flask API]
+    X --> API
+    G --> API
+    API --> UI[React investigation dashboard]
+    CLI[Python CLI] <--> E
+    CLI <--> A
+    U[Authenticated user] -->|HttpOnly session + CSRF token| UI
 ```
 
 Responsibilities remain separated:
